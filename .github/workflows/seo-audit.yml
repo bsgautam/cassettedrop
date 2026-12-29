@@ -1,0 +1,57 @@
+name: CassetteDrop SEO audit
+on:
+  push:
+    branches: [seo-audit]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lighthouse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned Lighthouse
+        run: npm install --prefix "$RUNNER_TEMP/lighthouse" --no-fund --no-audit lighthouse@13.9.1
+      - name: Audit public production and checked-out candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHROME_PATH="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)"
+          export CHROME_PATH
+          "$CHROME_PATH" --version
+          LH="$RUNNER_TEMP/lighthouse/node_modules/.bin/lighthouse"
+          "$LH" --version
+          mkdir -p seo-reports
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory dist >"$RUNNER_TEMP/cassette-seo-http.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for i in {1..20}; do if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi; sleep 1; done
+          for target in production candidate; do
+            if [[ "$target" == production ]]; then url=https://cassettedrop.vercel.app/; else url=http://127.0.0.1:8765/; fi
+            for mode in mobile desktop; do
+              args=()
+              if [[ "$mode" == desktop ]]; then args+=(--preset=desktop); fi
+              "$LH" "$url" --only-categories=seo,performance,accessibility,best-practices --output=json --output-path="seo-reports/$target-$mode.json" --chrome-flags="--headless" --quiet "${args[@]}"
+            done
+          done
+          node <<'JS'
+          const fs = require('fs');
+          for (const name of fs.readdirSync('seo-reports').sort()) {
+            const r = JSON.parse(fs.readFileSync('seo-reports/' + name, 'utf8'));
+            const categories = Object.fromEntries(Object.entries(r.categories).map(([k,v]) => [k, v.score === null ? null : Math.round(v.score * 100)]));
+            const seoAudits = r.categories.seo.auditRefs.filter(a => a.weight > 0).map(a => ({id:a.id,score:r.audits[a.id].score,title:r.audits[a.id].title,details:r.audits[a.id].displayValue}));
+            console.log(JSON.stringify({name,requestedUrl:r.requestedUrl,finalUrl:r.finalDisplayedUrl,lighthouseVersion:r.lighthouseVersion,categories,seoAudits,runtimeError:r.runtimeError || null}));
+            if(r.runtimeError || categories.seo === null) throw new Error('Audit failed: ' + name);
+          }
+          JS
+      - name: Preserve actual Lighthouse reports
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: cassettedrop-seo-reports
+          path: seo-reports/
+          if-no-files-found: ignore
+          retention-days: 2
