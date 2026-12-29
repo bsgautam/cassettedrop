@@ -10,7 +10,7 @@
 
 [![Live app](https://img.shields.io/badge/OPEN%20CASSETTEDROP-0B1525?style=for-the-badge&logo=vercel&logoColor=9cefe4)](https://cassettedrop.vercel.app/)
 [![MIT License](https://img.shields.io/badge/LICENSE-MIT-9cefe4?style=for-the-badge)](LICENSE)
-[![Windows preview](https://img.shields.io/badge/WINDOWS%20PREVIEW-0.1.2-f2cd87?style=for-the-badge)](https://github.com/bsgautam/cassettedrop/releases/tag/native-windows-preview-v0.1.2)
+[![Windows preview](https://img.shields.io/badge/WINDOWS%20PREVIEW-0.1.3-f2cd87?style=for-the-badge)](https://github.com/bsgautam/cassettedrop/releases/tag/native-windows-preview-v0.1.3)
 [![Android preview](https://img.shields.io/badge/ANDROID%20PREVIEW-0.1.1-f2cd87?style=for-the-badge)](https://github.com/bsgautam/cassettedrop/releases/tag/native-preview-v0.1.1)
 [![Web beta](https://img.shields.io/badge/WEB%20BETA-0.1.4-9cefe4?style=for-the-badge)](https://cassettedrop.vercel.app/app/)
 
@@ -35,14 +35,14 @@
 
 ## Download
 
-CassetteDrop's native previews are built with Flutter: Windows v0.1.2 and Android v0.1.1. These are standalone apps, not browser launchers. The Windows-only update includes a compact Quick Pair interface, clearer connection errors, a manual fallback, and a resizable window with a default visible footprint of 1170 × 764 pixels (clamped to the available work area). Android v0.1.1 is unchanged; existing Android users do not need to reinstall for this Windows update. Manual native QR scanning has been confirmed on actual devices; full native transfer and physical-device Quick Pair remain unverified. The browser transfer workspace remains available separately.
+CassetteDrop's native previews are built with Flutter: Windows v0.1.3 and Android v0.1.1. These are standalone apps, not browser launchers. The Windows-only update corrects Quick Pair's WebRTC offer negotiation to request data-only sessions explicitly, while retaining the compact interface, clear connection errors, manual fallback, and a resizable window with a default visible footprint of 1170 × 764 pixels (clamped to the available work area). Android v0.1.1 is unchanged; existing Android users do not need to reinstall for this Windows update. Manual native QR scanning has been confirmed on actual devices; full native transfer and physical-device Quick Pair remain unverified. The browser transfer workspace remains available separately.
 
 | Platform | Package |
 | :-- | :-- |
-| Windows x64 v0.1.2 | [Native setup ZIP](https://github.com/bsgautam/cassettedrop/releases/download/native-windows-preview-v0.1.2/CassetteDrop-Native-Windows-x64-Setup.zip) — extract and run the unsigned installer; SmartScreen may warn |
+| Windows x64 v0.1.3 | [Native setup ZIP](https://github.com/bsgautam/cassettedrop/releases/download/native-windows-preview-v0.1.3/CassetteDrop-Native-Windows-x64-Setup.zip) — extract and run the unsigned installer; SmartScreen may warn |
 | Android ARM64 v0.1.1 | [Native preview APK](https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.1/CassetteDrop-Flutter-Android-arm64.apk) — test-signed, Android 8+ |
 | Web browser | [Open CassetteDrop](https://cassettedrop.vercel.app/app/) |
-| Windows release notes & checksums | [Windows v0.1.2](https://github.com/bsgautam/cassettedrop/releases/tag/native-windows-preview-v0.1.2) |
+| Windows release notes & checksums | [Windows v0.1.3](https://github.com/bsgautam/cassettedrop/releases/tag/native-windows-preview-v0.1.3) |
 | Android release notes & checksums | [Android v0.1.1](https://github.com/bsgautam/cassettedrop/releases/tag/native-preview-v0.1.1) |
 
 ## Start sharing
