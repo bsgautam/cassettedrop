@@ -6,8 +6,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
-import '../lib/lan_pairing.dart';
-import '../lib/transfer.dart';
+import 'lan_pairing.dart';
+import 'transfer.dart';
 
 const String _probeOutput='CASSETTEDROP_CI_PROBE_OUTPUT';
 
