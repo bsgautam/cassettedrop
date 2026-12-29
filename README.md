@@ -14,17 +14,11 @@
 
 </div>
 
-## Screenshots
+## Preview
 
-Actual CassetteDrop responsive web app, desktop and mobile views.
+Actual CassetteDrop landing page.
 
-<img src="docs/cassettedrop-desktop.jpg" width="100%" alt="CassetteDrop desktop interface: cassette hero, transfer desk, platform downloads" />
-
-<details>
-<summary>Mobile view</summary>
-<br>
-<img src="docs/cassettedrop-mobile.jpg" width="330" alt="CassetteDrop mobile interface" />
-</details>
+[<img src="docs/cassettedrop-hero.jpg" width="100%" alt="CassetteDrop landing page with Start sharing and Get the app buttons" />](https://cassettedrop.vercel.app/)
 
 ## Built with
 
