@@ -38,7 +38,6 @@ def main():
     old="    gn_gen(ctx, out, gn_args)\n    ninja(ctx, out, ['libwebrtc', 'libwebrtc_cpp_api_unittests'])"
     new="""    if t.os != 'win' or t.cpu != 'x64' or ctx.debug:
         raise RuntimeError('Review workflow is limited to Windows x64 release')
-    run(['gn', 'gen', out, '--fail-on-unused-args', '--args=' + gn_args_str(gn_args)], cwd=ctx.src_dir)
     import json as review_json
     import re as review_re
     import hashlib as review_hashlib
@@ -56,6 +55,77 @@ def main():
     }
     if actual != expected:
         raise RuntimeError('Source/DEPS tooling pin mismatch')
+    # The outer pinned depot_tools checkout is cold and automatic updates are
+    # disabled. Successful gclient/hooks may use another vpython/depot_tools
+    # installation; they do not prove that this pinned Windows GN wrapper has
+    # its Python bootstrap. Bootstrap only the actual pinned checkout, never
+    # enable automatic update or substitute a system GN.
+    if os.environ.get('DEPOT_TOOLS_UPDATE') != '0':
+        raise RuntimeError('Pinned depot_tools must not auto-update')
+    depot_root = os.path.realpath(ctx.depot_tools_dir)
+    win_bootstrap = os.path.join(depot_root, 'bootstrap', 'win_tools.bat')
+    gnpy = os.path.join(depot_root, 'gn.py')
+    marker_path = os.path.join(depot_root, 'python3_bin_reldir.txt')
+    if not os.path.isfile(win_bootstrap) or not os.path.isfile(gnpy):
+        raise RuntimeError('Pinned depot_tools Windows bootstrap/wrapper missing')
+    with open(gnpy,'rb') as f:
+        wrapper_sha = review_hashlib.sha256(f.read()).hexdigest()
+    if not os.path.isfile(marker_path):
+        # Run the official Windows tool bootstrap directly with CMD. Unlike
+        # update_depot_tools.bat it does not require enabling upstream updates.
+        cipd_setup = os.path.join(depot_root,'cipd_bin_setup.bat')
+        if os.path.isfile(cipd_setup):
+            run(['cmd.exe','/d','/c','call',cipd_setup],cwd=depot_root)
+        run(['cmd.exe','/d','/c','call',win_bootstrap],cwd=depot_root)
+    if not os.path.isfile(marker_path):
+        raise RuntimeError('Pinned depot_tools Python bootstrap did not complete')
+    if capture(['git','rev-parse','HEAD'],cwd=depot_root) != expected['depot_tools']:
+        raise RuntimeError('Pinned depot_tools changed during bootstrap')
+    with open(gnpy,'rb') as f:
+        if review_hashlib.sha256(f.read()).hexdigest()!=wrapper_sha:
+            raise RuntimeError('Pinned GN wrapper changed during bootstrap')
+    os.environ['PATH'] = depot_root + os.pathsep + os.environ.get('PATH','')
+    # Read the actual marker emitted by official bootstrap, not a fabricated
+    # path. Locate the CIPD Python executable that the batch wrapper uses.
+    with open(marker_path,'r',encoding='utf-8') as f:
+        relative_python_dir = f.read().strip()
+    if not relative_python_dir or os.path.isabs(relative_python_dir):
+        raise RuntimeError('Invalid pinned depot_tools Python marker')
+    python_dir = os.path.realpath(os.path.join(depot_root,relative_python_dir))
+    if os.path.normcase(os.path.commonpath([python_dir,depot_root])) != os.path.normcase(depot_root):
+        raise RuntimeError('depot_tools Python marker escapes pinned checkout')
+    embedded_python = os.path.join(python_dir,'python3.exe')
+    if not os.path.isfile(embedded_python):
+        raise RuntimeError('Pinned depot_tools Python binary missing')
+    selected_python = capture([embedded_python,'-c','import sys; print(sys.executable)'],cwd=depot_root)
+    if os.path.normcase(os.path.realpath(selected_python.strip())) != os.path.normcase(os.path.realpath(embedded_python)):
+        raise RuntimeError('depot_tools Python resolved outside pinned checkout')
+    if os.environ.get('CHROMIUM_BUILDTOOLS_PATH'):
+        if os.path.realpath(os.environ['CHROMIUM_BUILDTOOLS_PATH']) != os.path.realpath(os.path.join(ctx.src_dir,'buildtools')):
+            raise RuntimeError('Unexpected GN buildtools override')
+    gn_candidates = [
+        os.path.join(ctx.src_dir,'buildtools','win','gn.exe'),
+        os.path.join(ctx.src_dir,'buildtools','win','gn','gn.exe'),
+    ]
+    gn_candidates = [p for p in gn_candidates if os.path.isfile(p)]
+    gn_hashes = {}
+    for p in gn_candidates:
+        with open(p,'rb') as f:
+            gn_hashes[os.path.relpath(p,ctx.src_dir).replace(os.sep,'/')] = review_hashlib.sha256(f.read()).hexdigest()
+    if not gn_hashes or len(set(gn_hashes.values())) != 1:
+        raise RuntimeError('Missing or ambiguous DEPS-synced Windows GN binary')
+    # Invoke the exact pinned GN Python wrapper directly, documented by
+    # depot_tools for uninitialized wrappers. Use the now verified embedded
+    # interpreter; GN resolves the binary in the exact DEPS-synced tree.
+    gn_command = [embedded_python,gnpy]
+    version = capture(gn_command+['--version'],cwd=ctx.src_dir)
+    if not version.strip():
+        raise RuntimeError('GN version probe did not return a version')
+    with open(os.path.join(report,'gn-toolchain.json'),'w',encoding='utf-8') as f:
+        review_json.dump({'depotToolsRevision':expected['depot_tools'],'wrapperSha256':wrapper_sha,
+                          'gnVersion':version.strip(),'gnBinaryHashes':gn_hashes,
+                          'pythonBootstrappedInsidePinnedCheckout':True},f,indent=2)
+    run(gn_command+['gen', out, '--fail-on-unused-args', '--args=' + gn_args_str(gn_args)], cwd=ctx.src_dir)
     with open(os.path.join(report,'source-revisions.json'),'w',encoding='utf-8') as f:
         review_json.dump(actual,f,indent=2)
     shutil.copy2(os.path.join(ctx.src_dir,'DEPS'),os.path.join(report,'DEPS.txt'))
@@ -63,14 +133,13 @@ def main():
     with open(os.path.join(report,'gclient-revinfo.txt'),'w',encoding='utf-8') as f:
         f.write(capture(['gclient','revinfo','-a'],cwd=ctx.gclient_dir))
     target='//libwebrtc:libwebrtc'
-    gnpy=os.path.join(ctx.depot_tools_dir,'gn.py')
-    graph=capture([sys.executable,gnpy,'desc','--all','--format=json',out,target],cwd=ctx.src_dir)
+    graph=capture(gn_command+['desc','--all','--format=json',out,target],cwd=ctx.src_dir)
     with open(os.path.join(report,'gn-dependency-graph.json'),'w',encoding='utf-8') as f:
         f.write(graph)
     parsed=review_json.loads(graph)
     if not isinstance(parsed,dict) or not parsed or not any(k.startswith(target) for k in parsed):
         raise RuntimeError('Unexpected GN dependency description')
-    deps=capture([sys.executable,gnpy,'desc',out,target,'deps','--all'],cwd=ctx.src_dir)
+    deps=capture(gn_command+['desc',out,target,'deps','--all'],cwd=ctx.src_dir)
     with open(os.path.join(report,'gn-transitive-deps.txt'),'w',encoding='utf-8') as f:
         f.write(deps)
     if '//third_party/' not in deps or '//third_party/' not in graph:
@@ -90,7 +159,7 @@ def main():
         review_json.dump({'target':target,'passed':not evidence,'evidence':sorted(evidence)},f,indent=2)
     # Use the generator in the exact synced and patched WebRTC source checkout.
     # It fails on unmapped third-party dependencies and emits full license text.
-    run([sys.executable,os.path.join(ctx.src_dir,'tools_webrtc','libs','generate_licenses.py'),
+    run([embedded_python,os.path.join(ctx.src_dir,'tools_webrtc','libs','generate_licenses.py'),
          '--target',target,report,out],cwd=ctx.src_dir)
     if not os.path.isfile(os.path.join(report,'LICENSE.md')) or os.path.getsize(os.path.join(report,'LICENSE.md')) < 1000:
         raise RuntimeError('Exact target license report not generated')

@@ -67,7 +67,7 @@ jobs:
           if($LASTEXITCODE){throw 'Review patch failed'}
           git -C 'C:\cdw-build' diff -- scripts/build.py | Set-Content review-output/build-review.patch
           if($LASTEXITCODE){throw 'Could not record exact patch'}
-      - name: Pinned DEPS sync, GN codec gate, target notices, then compile only if clean
+      - name: Pinned DEPS sync, initialize pinned GN tooling, review exact target
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -83,7 +83,12 @@ jobs:
               if($env:GITHUB_REF_NAME -ne 'store-webrtc-original-notice-review'){throw 'Reduced review build stopped; inspect uploaded evidence. No release.'}
               $marker='C:\cdw\_package\review\target-report-complete.json'
               $license='C:\cdw\_package\review\LICENSE.md'
-              if(!(Test-Path -LiteralPath $marker) -or !(Test-Path -LiteralPath $license) -or (Get-Item -LiteralPath $license).Length -lt 1000){throw 'Exact original Windows target notice generation blocked'}
+              $toolchain='C:\cdw\_package\review\gn-toolchain.json'
+              if(!(Test-Path -LiteralPath $marker) -or !(Test-Path -LiteralPath $license) -or !(Test-Path -LiteralPath $toolchain) -or (Get-Item -LiteralPath $license).Length -lt 1000){throw 'Exact original Windows target notice generation blocked'}
+              $g=Get-Content -LiteralPath $toolchain -Raw | ConvertFrom-Json
+              if($g.depotToolsRevision -ne 'e3c9f56cb18a39d0986507614bcd38d33d5aaeba' -or !$g.pythonBootstrappedInsidePinnedCheckout -or $g.wrapperSha256 -cnotmatch '^[a-f0-9]{64}$' -or [string]::IsNullOrWhiteSpace($g.gnVersion)){throw 'Pinned GN toolchain verification missing'}
+              $gnHashes=@($g.gnBinaryHashes.PSObject.Properties | ForEach-Object {$_.Value})
+              if(!$gnHashes.Count -or @($gnHashes | Sort-Object -Unique).Count -ne 1 -or $gnHashes[0] -cnotmatch '^[a-f0-9]{64}$'){throw 'Pinned GN binary inventory invalid'}
               $m=Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
               if($m.mode -ne 'original' -or $m.noticeGenerated -ne $true -or $m.exactTarget -ne '//libwebrtc:libwebrtc'){throw 'Original target report marker invalid'}
               Write-Host 'Exact original Windows target source report completed; intentional no compiler invocation; rights review pending.'
