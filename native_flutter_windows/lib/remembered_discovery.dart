@@ -71,7 +71,10 @@ List<int> _aad(List<String> transcript)=>utf8.encode(['CDREM1','token',...transc
 class RememberedLease {
   final String token;
   final FutureOr<void> Function() cancel;
-  const RememberedLease(this.token,this.cancel);
+  // Only the controller knows whether its exact LAN host is still unclaimed.
+  // Default false prevents a new query from interrupting an active handshake.
+  final bool Function()? canReplace;
+  const RememberedLease(this.token,this.cancel,{this.canReplace});
   @override String toString()=>'Remembered pairing lease';
 }
 class _Pending {
@@ -92,6 +95,9 @@ class RememberedDiscoveryHost {
   final RawDatagramSocket _socket;
   final _clock=Stopwatch()..start();
   final _pending=<String,_Pending>{};
+  final _active=<String,_Pending>{};
+  final _releasing=<String,Future<void>>{};
+  Future<void>? _closing;
   final _seen=<String,int>{};
   final _sourceRate=<String,_Rate>{};
   final _peerRate=<String,_Rate>{};
@@ -129,6 +135,10 @@ class RememberedDiscoveryHost {
     _sourceRate.removeWhere((_,r)=>now-r.start>=10000);
     _peerRate.removeWhere((_,r)=>now-r.start>=10000);
   }
+  bool _replaceable(RememberedLease? lease){
+    if(lease==null)return true;
+    try{return lease.canReplace?.call()==true;}catch(_){return false;}
+  }
   Future<void> _receive(Datagram d) async {
     if(_closed)return;
     final ip=d.address.address;
@@ -144,7 +154,7 @@ class RememberedDiscoveryHost {
         final n=a[2], source=[n,ip,'${d.port}'];
         String? id;
         for(final e in _roots.entries){if(_check(e.value,'query',source,a[3]))id=e.key;}
-        if(id==null||_busy.contains(id)||_leases.containsKey(id)||_seen.containsKey(n))return;
+        if(id==null||_busy.contains(id)||!_replaceable(_leases[id])||_seen.containsKey(n))return;
         if(!_allow(_peerRate.putIfAbsent(id,()=>_Rate()),4,now))return;
         _seen[n]=now+30000;
         final m=_random(),t=[n,m,ip,'${d.port}',localIpv4,'$rememberedDiscoveryPort'];
@@ -154,38 +164,77 @@ class RememberedDiscoveryHost {
         final p=_pending[a[2]];
         if(p==null||p.until<now||p.transcript[1]!=a[3]||p.transcript[2]!=ip||p.transcript[3]!='${d.port}')return;
         final root=_roots[p.peerId];
-        if(root==null||_busy.contains(p.peerId)||_leases.containsKey(p.peerId)||!_check(root,'proof',p.transcript,a[4]))return;
-        _pending.remove(a[2]);_busy.add(p.peerId);
+        final prior=_leases[p.peerId];
+        if(root==null||_busy.contains(p.peerId)||!_replaceable(prior)||!_check(root,'proof',p.transcript,a[4]))return;
+        _pending.remove(a[2]);_busy.add(p.peerId);_active[p.peerId]=p;
         final leaseUntil=now+_leaseDeadline.inMilliseconds;
         RememberedLease? lease;
         try {
+          // Fresh authenticated proof may replace only a controller-confirmed unclaimed lease.
+          // The busy marker remains through old asynchronous cleanup and fresh creation.
+          if(prior!=null){
+            _leaseTimers.remove(p.peerId)?.cancel();_leases.remove(p.peerId);
+            await prior.cancel();
+          }
+          if(_closed||!identical(_roots[p.peerId],root)||!identical(_active[p.peerId],p)||_clock.elapsedMilliseconds>leaseUntil)return;
           // Asynchronous create is allowed only after mutual authentication. Late result is canceled.
           lease=await _create(p.peerId,ip);
-          if(_closed||!identical(_roots[p.peerId],root)||_clock.elapsedMilliseconds>leaseUntil){await lease.cancel();return;}
+          if(_closed||!identical(_roots[p.peerId],root)||!identical(_active[p.peerId],p)||_clock.elapsedMilliseconds>leaseUntil){await lease.cancel();return;}
           final inv=LanPairingClient.inspect(lease.token);
           if(!_fixture&&inv.host!=localIpv4){await lease.cancel();return;}
           final key=await _key(root,p.transcript);
           final nonce=List.generate(12,(_)=>_rng.nextInt(256));
           final box=await _aead.encrypt(utf8.encode(lease.token),secretKey:key,nonce:nonce,aad:_aad(p.transcript));
-          if(_closed||!identical(_roots[p.peerId],root)||_clock.elapsedMilliseconds>leaseUntil){await lease.cancel();return;}
+          if(_closed||!identical(_roots[p.peerId],root)||!identical(_active[p.peerId],p)||_clock.elapsedMilliseconds>leaseUntil){await lease.cancel();return;}
           _leases[p.peerId]=lease;
-          _leaseTimers[p.peerId]=Timer(inv.expiresAt.difference(DateTime.now()),()=>unawaited(release(p.peerId)));
+          _leaseTimers[p.peerId]=Timer(inv.expiresAt.difference(DateTime.now()),(){if(identical(_leases[p.peerId],lease))unawaited(release(p.peerId));});
           _send(_socket,['t',a[2],a[3],_b64(box.nonce),_b64(box.cipherText),_b64(box.mac.bytes)],ip,d.port);
         } catch(_){ if(lease!=null){_leases.remove(p.peerId);_leaseTimers.remove(p.peerId)?.cancel();try{await lease.cancel();}catch(_){}} }
-        finally{_busy.remove(p.peerId);}
+        finally{if(!_leases.containsKey(p.peerId)&&identical(_active[p.peerId],p))_active.remove(p.peerId);_busy.remove(p.peerId);}
+      } else if(a[1]=='x'&&a.length==5&&_valid64(a[2],32)&&_valid64(a[3],32)&&_valid64(a[4],32)){
+        // Best-effort authenticated abort from the exact original client socket/transcript.
+        // A replay or old abort cannot revoke a superseding lease.
+        _Pending? p=_pending[a[2]];
+        var active=false;
+        if(p==null){for(final item in _active.values){if(item.transcript[0]==a[2]){p=item;active=true;break;}}}
+        if(p==null||p.transcript[1]!=a[3]||p.transcript[2]!=ip||p.transcript[3]!='${d.port}')return;
+        final root=_roots[p.peerId];
+        if(root==null||!_check(root,'cancel',p.transcript,a[4]))return;
+        if(active){
+          // Once the TCP host is claimed, a late UDP abort must not disrupt it.
+          final current=_leases[p.peerId];
+          if(current==null||_replaceable(current))await release(p.peerId);
+        }else{_pending.remove(a[2]);}
       }
     }catch(_){ /* invalid or unauthenticated packets never produce diagnostic detail */ }
   }
   // Caller invokes release after existing LAN session completes or expires. Does not forget trust.
-  Future<void> release(String peerId) async { _leaseTimers.remove(peerId)?.cancel();final l=_leases.remove(peerId); if(l!=null){try{await l.cancel();}catch(_){}} }
+  Future<void> release(String peerId) {
+    _pending.removeWhere((_,p)=>p.peerId==peerId);_active.remove(peerId);
+    _leaseTimers.remove(peerId)?.cancel();
+    final existing=_releasing[peerId];if(existing!=null)return existing;
+    final l=_leases.remove(peerId);if(l==null)return Future<void>.value();
+    final ownsBusy=_busy.add(peerId),done=Completer<void>();_releasing[peerId]=done.future;
+    unawaited(()async{try{await l.cancel();}catch(_){}finally{
+      if(ownsBusy)_busy.remove(peerId);_releasing.remove(peerId);done.complete();
+    }}());return done.future;
+  }
   Future<void> revoke(String peerId) async {
     final root=_roots.remove(peerId);if(root!=null)root.fillRange(0,root.length,0);
     _pending.removeWhere((_,p)=>p.peerId==peerId);await release(peerId);
   }
-  Future<void> close() async {
-    if(_closed)return;_closed=true;_cleanup.cancel();_socket.close();await _subscription.cancel();
-    for(final r in _roots.values){r.fillRange(0,r.length,0);} _roots.clear();_pending.clear();_seen.clear();
-    for(final id in _leases.keys.toList()){await release(id);}
+  Future<void> close() {
+    final prior=_closing;if(prior!=null)return prior;
+    final done=Completer<void>();_closing=done.future;
+    _closed=true;_cleanup.cancel();_socket.close();
+    for(final r in _roots.values){r.fillRange(0,r.length,0);} _roots.clear();_pending.clear();_active.clear();_seen.clear();
+    unawaited(()async{try{
+      await _subscription.cancel();
+      for(final id in _leases.keys.toList()){await release(id);}
+      await Future.wait(_releasing.values.toList());
+      // In-flight create callbacks are invalidated synchronously; a late result
+      // cancels its own lease. Do not await a controller callback from close.
+    }catch(_){}finally{done.complete();}}());return done.future;
   }
 }
 class RememberedDiscoveryClient {
@@ -197,6 +246,7 @@ class RememberedDiscoveryClient {
   final _result=Completer<String>();
   StreamSubscription<RawSocketEvent>? _sub;
   Timer? _timer;
+  List<String>? _transcript;
   RememberedDiscoveryClient._(this._socket,this.localIpv4,this._root,this._fixture);
   static Future<RememberedDiscoveryClient> start({required String localIpv4,required List<int> root})=>_start(localIpv4,root,false,null);
   static Future<RememberedDiscoveryClient> _start(String ip,List<int> root,bool fixture,String? target) async {
@@ -222,7 +272,7 @@ class RememberedDiscoveryClient {
         if(a[1]=='c'&&a.length==5&&t==null&&_valid64(a[3],32)){
           final candidate=[q,a[3],localIpv4,'${_socket.port}',ip,'$rememberedDiscoveryPort'];
           if(!_check(_root,'challenge',candidate,a[4]))continue;
-          t=candidate;
+          t=candidate;_transcript=candidate;
           _timer?.cancel();
           _timer=Timer(_authenticatedDeadline,()=>unawaited(cancel()));
           try{_send(_socket,['p',q,a[3],_mac(_root,'proof',candidate)],ip,d.port);}catch(_){unawaited(cancel());}
@@ -248,5 +298,12 @@ class RememberedDiscoveryClient {
   Future<void> _finish() async {
     if(_closed)return;_closed=true;_timer?.cancel();_socket.close();_root.fillRange(0,_root.length,0);await _sub?.cancel();
   }
-  Future<void> cancel() async {if(!_result.isCompleted)_result.completeError(_failed);await _finish();}
+  Future<void> cancel() async {
+    if(!_result.isCompleted){
+      final t=_transcript;
+      if(!_closed&&t!=null){try{_send(_socket,['x',t[0],t[1],_mac(_root,'cancel',t)],t[4],rememberedDiscoveryPort);}catch(_){}}
+      _result.completeError(_failed);
+    }
+    await _finish();
+  }
 }

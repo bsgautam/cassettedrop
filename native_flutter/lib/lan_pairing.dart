@@ -138,7 +138,7 @@ String _validateSignal(String value,String expectedType,String localIpv4,{String
       candidates++;
     }
   }
-  if(candidates<1||media!=1)throw const LanPairingException('No eligible local data-channel route; use manual pairing.');
+  if(candidates<1||media!=1)throw const LanPairingException('No eligible local data-channel route. Check the selected Wi-Fi adapter and retry Quick Pair.');
   return j['sid'] as String;
 }
 Uint8List _proof(_WireToken t,String role,List<int> a,[List<int>? b])=>Uint8List.fromList(
@@ -200,7 +200,7 @@ class _SecureChannel{
     final body=await channel.read(length,remaining),box=crypt.SecretBox(body.sublist(0,length-16),nonce:_nonce(sequence),mac:crypt.Mac(body.sublist(length-16)));
     try{
       final data=await _aead.decrypt(box,secretKey:h2c?hostToClient:clientToHost,aad:aad(h2c,sequence,kind,length));token.checkFresh();return utf8.decode(data);
-    }catch(_){throw const LanPairingException('LAN message authentication failed.');}
+    }on LanPairingException{rethrow;}catch(_){throw const LanPairingException('LAN message authentication failed.');}
   }
 }
 typedef _PeerCheck=String? Function(Socket);
@@ -248,7 +248,7 @@ class LanPairingHost{
     final wire=_WireToken(ip,port,_random(16),_random(32),_now()+_ttl.inSeconds);
     final h=LanPairingHost._(server,wire,offer,sid,onAnswer,onError,peerCheck);
     h._timer=Timer(_ttl,(){h._report('LAN invitation expired. Generate a fresh QR.');unawaited(h.close());});
-    h._subscription=server.listen((s)=>h._accept(s),onError:(_){h._report('LAN listener failed; use manual pairing.');unawaited(h.close());});
+    h._subscription=server.listen((s)=>h._accept(s),onError:(_){h._report('LAN listener failed. Retry Quick Pair.');unawaited(h.close());});
     return h;
   }
   void _report(String m){try{_onError?.call(m);}catch(_){}}
@@ -279,7 +279,7 @@ class LanPairingHost{
       await Future<void>.sync(()=>_onAnswer(answer)).timeout(_signalTimeout);_wire.checkFresh();
       if(_closed)throw const LanPairingException('LAN pairing canceled.');
       await secure.send('ok',h2c:true,sequence:2,kind:3);success=true;_completedSuccessfully=true;
-    }catch(_){if(won&&!_closed)_report('LAN pairing did not complete. Generate a new QR or use manual pairing.');}
+    }catch(_){if(won&&!_closed)_report('LAN pairing did not complete. Create a fresh Quick Pair QR.');}
     finally{_channels.remove(c);await c.close(graceful:success);if(won)await close();}
   }
   Future<void> close()async{
@@ -304,21 +304,22 @@ class LanPairingClient{
     }finally{w.clear();}
   }
   static Future<void> _exchangeVia(_WireToken w,String localIpv4,Future<String> Function(String) answer,_Connector connector)async{
-    _requirePeer(localIpv4,w.host);w.checkFresh();_Channel? c;
+    _requirePeer(localIpv4,w.host);w.checkFresh();_Channel? c;var stage='contact';
+    String stageFailure()=>switch(stage){'contact'=>'Windows invitation is unreachable or no longer active. Keep both apps open on the same Wi-Fi and create a fresh QR.','authenticate'=>'Could not authenticate the current invitation. Create a fresh Quick Pair QR.','offer'=>'Secure invitation could not be read. Create a fresh QR.','route'=>'Could not establish a local file-transfer route. Check the selected Wi-Fi network and retry Quick Pair.','answer'||'ack'=>'Windows did not confirm secure pairing. Create a fresh QR and retry.',_=>'Quick Pair did not complete. Retry with a fresh QR.'};
     try{
-      c=_Channel(await connector().timeout(_handshakeTimeout));
+      c=_Channel(await connector().timeout(_handshakeTimeout));stage='authenticate';
       final hello=await c.read(68,_handshakeTimeout),sn=hello.sublist(20,36);
       if(!_equal(hello.sublist(0,4),_magic)||!_equal(hello.sublist(4,20),w.sid)||!_equal(hello.sublist(36),_proof(w,'server',sn)))throw const LanPairingException('The LAN device could not be authenticated.');
       w.checkFresh();final cn=_random(16);
       await c.write(_concat([cn,_proof(w,'client',sn,cn)]),_handshakeTimeout);
-      final secure=await _SecureChannel.derive(c,w,sn,cn);
+      final secure=await _SecureChannel.derive(c,w,sn,cn);stage='offer';
       final offer=await secure.receive(h2c:true,sequence:1,kind:1),sid=_validateSignal(offer,'offer',localIpv4,expectedIp:w.host);
-      w.checkFresh();final response=await answer(offer).timeout(_signalTimeout);
+      w.checkFresh();stage='route';final response=await answer(offer).timeout(_signalTimeout);
       _validateSignal(response,'answer',localIpv4,expectedSid:sid,expectedIp:localIpv4);
-      await secure.send(response,h2c:false,sequence:1,kind:2);
+      stage='answer';await secure.send(response,h2c:false,sequence:1,kind:2);stage='ack';
       if(await secure.receive(h2c:true,sequence:2,kind:3)!='ok')throw const LanPairingException('LAN pairing acknowledgment failed.');
-    }on LanPairingException{rethrow;}
-    catch(_){throw const LanPairingException('LAN connection failed or timed out. Keep both apps on the same Wi-Fi, allow private-network access if asked, or use manual pairing.');}
+    }on LanPairingException catch(error){if(error.message.contains('closed')||error.message.contains('timed out'))throw LanPairingException(stageFailure());rethrow;}
+    catch(_){throw LanPairingException(stageFailure());}
     finally{await c?.close();}
   }
 }

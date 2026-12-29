@@ -16,10 +16,10 @@ InstallDirRegKey HKCU "Software\CassetteDrop" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "CassetteDrop Native"
-VIProductVersion "0.1.5.0"
+VIProductVersion "0.1.6.0"
 VIAddVersionKey /LANG=1033 "ProductName" "CassetteDrop"
-VIAddVersionKey /LANG=1033 "ProductVersion" "0.1.5"
-VIAddVersionKey /LANG=1033 "FileVersion" "0.1.5"
+VIAddVersionKey /LANG=1033 "ProductVersion" "0.1.6"
+VIAddVersionKey /LANG=1033 "FileVersion" "0.1.6"
 VIAddVersionKey /LANG=1033 "FileDescription" "CassetteDrop native Flutter Windows x64 preview installer"
 !ifdef APPICON
   !define MUI_ICON "${APPICON}"
@@ -50,7 +50,7 @@ Section "CassetteDrop Native" Required
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\CassetteDrop" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayName" "CassetteDrop"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayVersion" "0.1.5 Native Preview"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayVersion" "0.1.6 Native Preview"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "Publisher" "CassetteDrop"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayIcon" "$INSTDIR\native\CassetteDrop.exe"

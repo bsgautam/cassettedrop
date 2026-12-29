@@ -41,12 +41,16 @@ class RememberedReconnect {
   Timer? _retry,_interfaceGuard;
   int _generation=0;
   bool _running=false;
+  Future<void> _closing=Future.value();
   bool get running=>_running;
-  Future<void> stop()async{
+  Future<void> stop(){
     _generation++;_running=false;_retry?.cancel();_retry=null;_interfaceGuard?.cancel();_interfaceGuard=null;
     final c=_client,h=_host;_client=null;_host=null;
-    try{await c?.cancel();}catch(_){}try{await h?.close();}catch(_){}
+    final before=_closing;
+    _closing=(()async{await before;try{await c?.cancel();}catch(_){}try{await h?.close();}catch(_){}})();
+    return _closing;
   }
+  Future<void> _awaitClosing()async{while(true){final close=_closing;await close;if(identical(close,_closing))return;}}
   Future<void> start({
     required RememberedRecord record,
     required bool Function() stillIdle,
@@ -54,12 +58,13 @@ class RememberedReconnect {
     required Future<void> Function(String token,String localIpv4) joinLease,
     required void Function(String) status,
   })async{
+    await _awaitClosing();
     if(_running||!stillIdle()||(!Platform.isAndroid&&!Platform.isWindows))return;
     final generation=++_generation;_running=true;
     bool live()=>_generation==generation&&_running;
     try{
       final selected=chooseRememberedInterface(await rememberedLanInterfaces(),record.interfaceName);
-      if(!live()||!stillIdle())return;
+      if(!live())return;if(!stillIdle()){_running=false;return;}
       if(selected==null){_running=false;status('Choose a private Wi-Fi adapter or use QR pairing.');return;}
       final ip=selected.ipv4;
       if(Platform.isWindows){
@@ -71,17 +76,17 @@ class RememberedReconnect {
             return createLease(ip,remoteIpv4);
           });
         }finally{root.fillRange(0,root.length,0);}
-        if(!live()||!stillIdle()){await host.close();return;}
+        if(!live()||!stillIdle()){await host.close();if(live())_running=false;return;}
         _host=host;status('Ready for remembered device on this Wi-Fi.');
         _interfaceGuard=Timer.periodic(const Duration(seconds:5),(_)async{
           try{final found=chooseRememberedInterface(await rememberedLanInterfaces(),record.interfaceName);if(live()&&(found==null||found.ipv4!=ip||found.name!=selected.name)){await stop();status('Network changed. Reconnect or use QR pairing.');}}catch(_){if(live()){await stop();status('Network unavailable. Use QR pairing.');}}
         });
       }else{
         Future<void> attempt(int number)async{
-          if(!live()||!stillIdle())return;
+          if(!live())return;if(!stillIdle()){_running=false;return;}
           try{
             final current=chooseRememberedInterface(await rememberedLanInterfaces(),record.interfaceName);
-            if(!live()||!stillIdle())return;
+            if(!live())return;if(!stillIdle()){_running=false;return;}
             if(current==null||current.ipv4!=ip||current.name!=selected.name){_running=false;status('Network changed. Reconnect or use QR pairing.');return;}
             status('Looking for remembered device…');
             final root=record.copyRoot();
@@ -90,10 +95,10 @@ class RememberedReconnect {
             finally{root.fillRange(0,root.length,0);}
             // Subscribe immediately; cancellation cannot create an unhandled future.
             final result=client.result.then<String?>((v)=>v,onError:(_)=>null);
-            if(!live()||!stillIdle()){await client.cancel();await result;return;}
+            if(!live()||!stillIdle()){await client.cancel();await result;if(live())_running=false;return;}
             _client=client;final token=await result;
             if(identical(_client,client))_client=null;
-            if(!live()||!stillIdle())return;
+            if(!live())return;if(!stillIdle()){_running=false;return;}
             if(token!=null){_running=false;await joinLease(token,ip);return;}
             status(number<3?'Remembered device not nearby. Retrying…':'Waiting for remembered device on this Wi-Fi.');
             _retry=Timer(rememberedRetryDelay(number),(){if(live()&&stillIdle())unawaited(attempt(number<3?number+1:3));});
@@ -101,6 +106,6 @@ class RememberedReconnect {
         }
         await attempt(1);
       }
-    }catch(_){if(live()){_running=false;status('Remembered discovery unavailable. Use QR pairing.');}}
+    }catch(_){if(live()){_running=false;status('Remembered discovery unavailable. Retrying shortly.');_retry=Timer(const Duration(seconds:12),(){if(_generation==generation&&!_running&&stillIdle())unawaited(start(record:record,stillIdle:stillIdle,createLease:createLease,joinLease:joinLease,status:status));});}}
   }
 }

@@ -9,6 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'pair_qr.dart';
 import 'lan_pairing.dart';
 import 'transfer.dart';
+import 'pairing_arbitration.dart';
 
 const teal=Color(0xff9cefe4),dark=Color(0xff0a1524),surface=Color(0xff122539),border=Color(0xff29475e);
 void main(){WidgetsFlutterBinding.ensureInitialized();runApp(const CassetteDropApp());}
@@ -34,8 +35,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.removeListener(_changed);controller.dispose();device.dispose();super.dispose();}
   Future<void> _run(Future<void> Function() work)async{try{await work();}catch(e){controller.error(e);if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}}
   Future<void> _scan()async{
-    final raw=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>const ScanPage()));
-    if(raw!=null&&mounted)await _importQuick(raw);
+    await _run(()async{final ticket=await controller.beginExplicitPairing();if(ticket==null)return;
+      try{if(!mounted)return;final raw=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw!=null&&mounted)await _importQuick(raw);}
+      finally{controller.finishExplicitPairing(ticket);}
+    });
   }
   Future<void> _choose()async{
     if(!controller.canSend)return;
@@ -63,12 +66,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   }
   Future<void> _createQuick()async{
     await _run(()async{
+      final ticket=await controller.beginExplicitPairing();if(ticket==null)return;
+      try{
       final ips=await availableLanIpv4();
       if(ips.isEmpty)throw StateError('No private LAN IPv4 found. Join the same Wi-Fi and retry Quick Pair.');
       final choice=await _selectLanAddress(ips,title:'Create quick pair',message:'Choose the same Wi-Fi adapter. Creating this code allows auto-save from the verified scanned peer for this session only.',action:'Create & auto-save');
       if(choice==null||!mounted)return;
       await controller.createQuickInvite(choice.ip,autoSave:true,remember:choice.remember,futureAutoReceive:choice.futureAutoReceive);
       if(mounted&&controller.quickToken!=null&&!controller.rememberedPairing)await _showQuickQR();
+      }finally{controller.finishExplicitPairing(ticket);}
     });
   }
   Future<void> _importQuick(String raw)async{
@@ -92,11 +98,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
       final size=MediaQuery.sizeOf(ctx);
       final side=math.max(0.0,math.min(440.0,math.min(size.width-52,size.height-220)));
       return Dialog(insetPadding:const EdgeInsets.all(12),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:500),child:SingleChildScrollView(child:Padding(padding:const EdgeInsets.all(16),child:AnimatedBuilder(animation:controller,builder:(context,_){
-        final active=controller.quickToken==token&&DateTime.now().isBefore(expires);
+        final phase=controller.quickInviteState(token,expires);
+        final active=phase==QuickInviteViewState.waiting;
         return Column(mainAxisSize:MainAxisSize.min,children:[
           Text('Quick pair • Windows → Android',style:Theme.of(ctx).textTheme.titleLarge),
           const SizedBox(height:6),
-          Text(active?'Scan this small QR in CassetteDrop on Android. Confirm when prompted.':'This invitation has been used, canceled or expired. Create a new one.',textAlign:TextAlign.center),
+          Text(switch(phase){QuickInviteViewState.waiting=>'Scan in CassetteDrop on Android, then confirm.',QuickInviteViewState.connecting=>'QR accepted. Finishing secure connection…',QuickInviteViewState.connected=>'Connected. Ready to share files.',QuickInviteViewState.expired=>'This QR expired. Create a new Quick Pair.',QuickInviteViewState.canceled=>'This invitation was canceled or did not complete. Create a fresh Quick Pair.'},textAlign:TextAlign.center),
           const SizedBox(height:12),
           if(active&&side>matrix.paddedCount*2)...[
             SizedBox(width:side,height:side,child:PairQrView(matrix:matrix)),
@@ -141,11 +148,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
         const Text('PAIR A DEVICE',style:TextStyle(color:teal,fontSize:12,fontWeight:FontWeight.bold,letterSpacing:1.1)),
         const SizedBox(height:8),Text(controller.peer.isEmpty?'No paired device':controller.peer,style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
         const SizedBox(height:12),Wrap(spacing:8,runSpacing:8,children:[
-          if(Platform.isWindows)FilledButton.icon(onPressed:controller.pairing||t!=null||pending!=null?null:_createQuick,icon:const Icon(Icons.qr_code),label:const Text('Quick pair')),
-          OutlinedButton.icon(onPressed:controller.pairing||t!=null||pending!=null?null:_scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan QR')),
+          if(Platform.isWindows)FilledButton.icon(onPressed:!controller.canStartExplicitPairing?null:_createQuick,icon:const Icon(Icons.qr_code),label:const Text('Quick pair')),
+          OutlinedButton.icon(onPressed:!controller.canStartExplicitPairing?null:_scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan QR')),
         ]),
         if(controller.quickToken!=null&&!controller.rememberedPairing)...[const SizedBox(height:10),FilledButton.tonalIcon(onPressed:_showQuickQR,icon:const Icon(Icons.qr_code),label:const Text('Show quick-pair QR'))],
-        if(controller.role!=null||controller.connected)TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.reset),child:Text(controller.connected?'Disconnect':'Cancel pairing')),
+        if(controller.role!=null||controller.connected||controller.rememberedPairing)TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.reset),child:Text(controller.connected?'Disconnect':'Cancel pairing')),
         ..._trustControls(),
         if(controller.connected&&controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:4),child:Text(controller.rememberStatus,style:const TextStyle(color:Colors.white60,fontSize:12))),
       ])),
@@ -201,14 +208,14 @@ SOFTWARE.
     panel(child:Column(children:[
       Image.asset('assets/cassette-logo.png',width:72,height:72),const SizedBox(height:12),
       const Text('CassetteDrop',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
-      const Text('Version 0.1.3 • Native Android',style:TextStyle(color:Colors.white60)),
+      const Text('Version 0.1.4 • Native Android',style:TextStyle(color:Colors.white60)),
       const SizedBox(height:8),const Text('© 2026 Bhopendra Singh Gautam',textAlign:TextAlign.center),
       const Text('Open-source project • MIT license',style:TextStyle(color:teal)),
       _creditLink('Website','https://cassettedrop.vercel.app/'),
       _creditLink('Source code','https://github.com/bsgautam/cassettedrop'),
     ])),
     panel(child:const Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('CONNECTION & FILE LIMITS',style:TextStyle(color:teal)),SizedBox(height:8),Text('Files travel directly over an encrypted WebRTC data channel. Each file is checked with a SHA-256 integrity chain before saving. Native preview limit: 2 GiB per file. No server stores files. Quick Pair grants auto-save only to the verified peer for this session. Auto-save is capped at 4 GiB and 64 files per session, then review is required.')])),
-    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:const Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.3',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:const Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:const Text('Third-party notices'))])),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:const Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.4',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:const Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:const Text('Third-party notices'))])),
     const Text('Direct peer-to-peer design • Keep both apps open and on the same Wi-Fi for Quick Pair. No relay or file server is used.',style:TextStyle(color:Colors.white60,fontSize:12)),
   ]);
   Widget _settings()=>ListView(padding:const EdgeInsets.all(16),children:[
@@ -234,7 +241,7 @@ SOFTWARE.
 }
 class ScanPage extends StatefulWidget{const ScanPage({super.key});@override State<ScanPage> createState()=>_ScanPageState();}
 class _ScanPageState extends State<ScanPage>{
-  bool detected=false;
+  bool detected=false,_expiredCandidate=false;
   String feedback='Hold steady. Keep all four corners and the white border in view. Move closer if the code looks small.';
   late final MobileScannerController camera=MobileScannerController(
     cameraResolution:const Size(1920,1080),
@@ -249,16 +256,17 @@ class _ScanPageState extends State<ScanPage>{
     final decoded=barcode.rawDecodedBytes;
     final bytes=decoded is DecodedBarcodeBytes?decoded.bytes:decoded is DecodedVisionBarcodeBytes?decoded.bytes:null;
     if(bytes!=null){try{candidates.add(utf8.decode(bytes));}catch(_){}}
-    for(final candidate in candidates){try{final raw=candidate.trim();if(!raw.startsWith('CDLAN1.'))continue;LanPairingClient.inspect(raw);return raw;}catch(_){}}
+    for(final candidate in candidates){try{final raw=candidate.trim();if(!raw.startsWith('CDLAN1.'))continue;LanPairingClient.inspect(raw);return raw;}on LanPairingException catch(error){if(error.message.contains('expired'))_expiredCandidate=true;}catch(_){}}
     return null;
   }
   void _found(BarcodeCapture capture){
     if(detected||!mounted||capture.barcodes.isEmpty)return;
+    _expiredCandidate=false;
     for(final barcode in capture.barcodes){
       final raw=_validated(barcode);
       if(raw!=null){detected=true;Navigator.of(context).pop(raw);return;}
     }
-    const msg='Unsupported QR. Create a new Quick Pair code on Windows and scan it.';
+    final msg=_expiredCandidate?'This Quick Pair QR expired. Create a fresh QR on Windows.':'Unsupported QR. Create a new Quick Pair code on Windows and scan it.';
     if(feedback!=msg)setState(()=>feedback=msg);
   }
   @override void dispose(){camera.dispose();super.dispose();}
