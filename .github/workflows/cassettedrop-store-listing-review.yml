@@ -55,7 +55,8 @@ jobs:
             $material=Get-ChildItem -LiteralPath $fontRoot -Recurse -File -Filter 'MaterialIcons-Regular.otf'|Select-Object -First 1
             if($null -eq $material){throw 'Material Icons unavailable'}
             $env:CASSETTE_THEME_ICON_FONT=$material.FullName
-            flutter test --dart-define=CASSETTE_STORE_REVIEW=true --update-goldens test/store_review_test.dart
+            $env:CASSETTE_STORE_REVIEW='true'
+            flutter test --update-goldens test/store_review_test.dart
             if($LASTEXITCODE -ne 0){throw 'Actual widget review failed'}
           }finally{Pop-Location}
       - name: Verify screens, derive exact brand tile and record checksums
