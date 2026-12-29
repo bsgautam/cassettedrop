@@ -30,7 +30,9 @@ def main():
     end=content.index("\n# ---------------------------------------------------------------------------\n# Unit tests",start)
     section=content[start:end]
     for old,new in ([
-        ("'ffmpeg_branding=\"Chrome\"',", "'ffmpeg_branding=\"Chromium\"',\n        'proprietary_codecs=false',"),
+        # GN proved ffmpeg_branding undeclared with H264/H265 disabled.
+        # Omit only that now-inapplicable argument; proprietary_codecs stays false.
+        ("'ffmpeg_branding=\"Chrome\"',", "'proprietary_codecs=false',"),
         ("'rtc_use_h264=true',","'rtc_use_h264=false',"),
         ("'rtc_use_h265=true',","'rtc_use_h265=false',"),
     ] if mode=='reduced' else []):
@@ -133,10 +135,12 @@ def main():
     # On the separately approved reduced review branch, check what GN
     # actually wrote, not just the arguments passed to the command.
     if '__REVIEW_MODE__' == 'reduced':
-        expected_reduced = {'target_cpu':'"x64"','ffmpeg_branding':'"Chromium"','proprietary_codecs':'false',
+        expected_reduced = {'target_cpu':'"x64"','proprietary_codecs':'false',
                             'rtc_use_h264':'false','rtc_use_h265':'false'}
         with open(os.path.join(out,'args.gn'),'r',encoding='utf-8') as f:
             effective_args = f.read()
+        if review_re.search(r'(?:^|\\s)ffmpeg_branding\\s*=',effective_args):
+            raise RuntimeError('Undeclared FFmpeg branding argument must remain absent')
         for key,value in expected_reduced.items():
             prefix = r'(?:^|\\s)' + review_re.escape(key) + r'\\s*=\\s*'
             if len(review_re.findall(prefix,effective_args))!=1 or not review_re.search(prefix+review_re.escape(value)+r'(?=\\s|$)',effective_args):
