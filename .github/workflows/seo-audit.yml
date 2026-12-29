@@ -82,7 +82,8 @@ jobs:
             const r = JSON.parse(fs.readFileSync('seo-reports/' + name, 'utf8'));
             const categories = Object.fromEntries(Object.entries(r.categories).map(([k,v]) => [k, v.score === null ? null : Math.round(v.score * 100)]));
             const seoAudits = r.categories.seo.auditRefs.filter(a => a.weight > 0).map(a => ({id:a.id,score:r.audits[a.id].score,title:r.audits[a.id].title,details:r.audits[a.id].displayValue}));
-            console.log(JSON.stringify({name,requestedUrl:r.requestedUrl,finalUrl:r.finalDisplayedUrl,lighthouseVersion:r.lighthouseVersion,categories,seoAudits,runtimeError:r.runtimeError || null}));
+            const accessibilityFailures = r.categories.accessibility.auditRefs.filter(a=>a.weight>0&&r.audits[a.id].score===0).map(a=>({id:a.id,title:r.audits[a.id].title,items:r.audits[a.id].details?.items?.map(i=>i.node?.snippet||i)}));
+            console.log(JSON.stringify({accessibilityFailures,name,requestedUrl:r.requestedUrl,finalUrl:r.finalDisplayedUrl,lighthouseVersion:r.lighthouseVersion,categories,seoAudits,runtimeError:r.runtimeError || null}));
             if(r.runtimeError || categories.seo === null) throw new Error('Audit failed: ' + name);
             if(name.startsWith('candidate-')) {
               const shot = r.audits['full-page-screenshot']?.details?.screenshot?.data || r.audits['final-screenshot']?.details?.data;
