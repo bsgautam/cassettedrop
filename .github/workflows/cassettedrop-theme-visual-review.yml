@@ -1,0 +1,112 @@
+name: Native theme visual review only
+on:
+  push:
+    branches: [visual-review-preview]
+permissions:
+  contents: read
+jobs:
+  render:
+    name: ${{ matrix.platform }} Flutter UI review
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            source: native_flutter
+            os: ubuntu-24.04
+            width: 390
+            height: 844
+          - platform: windows
+            source: native_flutter_windows
+            os: windows-2022
+            width: 1170
+            height: 764
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install and verify same pinned official Flutter SDK
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if($IsWindows){
+            $archive=Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+            curl.exe --fail --location --retry 2 --output $archive 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.4-stable.zip'
+            if($LASTEXITCODE -ne 0){throw 'Flutter SDK download failed'}
+            if((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant() -ne 'e0a7cffff696d6ecb906d4d67b1366a2b35889927f833c47aa994266693bece2'){throw 'Pinned Flutter archive mismatch'}
+            $parent=Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+            Expand-Archive $archive -DestinationPath $parent
+            $sdk=Join-Path $parent 'flutter'
+          }else{
+            $sdk=Join-Path $env:RUNNER_TEMP 'flutter'
+            git clone --depth=1 --branch 3.50.4 https://github.com/flutter/flutter.git $sdk
+            if ($LASTEXITCODE -ne 0) { throw 'Flutter clone failed' }
+            if ((git -C $sdk rev-parse HEAD).Trim() -ne 'fd84ba6db81a704a5cc59ea539c3ecc244c930b3') { throw 'Pinned Flutter revision mismatch' }
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "CASSETTE_REVIEW_SDK=$sdk"
+          $bin = Join-Path $sdk 'bin'
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $flutter = Join-Path $bin $(if ($IsWindows) {'flutter.bat'} else {'flutter'})
+          & $flutter config --no-analytics
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter config failed' }
+          & $flutter --version
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK bootstrap failed' }
+      - name: Build disposable test fixture from actual native source
+        env:
+          SOURCE_DIR: ${{ matrix.source }}
+          PLATFORM_ID: ${{ matrix.platform }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $env:GITHUB_WORKSPACE $env:SOURCE_DIR
+          $project = Join-Path $env:RUNNER_TEMP 'theme-review-fixture'
+          if(Test-Path $project){throw 'Unexpected existing fixture directory'}
+          flutter create --platforms=$env:PLATFORM_ID --org=com.cassettedrop --project-name=theme_review --no-pub $project
+          if($LASTEXITCODE -ne 0){throw 'Fixture creation failed'}
+          foreach($dir in @('lib','test','assets')){
+            $target=Join-Path $project $dir
+            if(Test-Path $target){Remove-Item -Recurse -Force -LiteralPath $target}
+            Copy-Item -Recurse -LiteralPath (Join-Path $source $dir) -Destination $target
+          }
+          foreach($file in @('pubspec.yaml','pubspec.lock')){
+            $path=Join-Path $source $file
+            if(Test-Path $path){Copy-Item -Force -LiteralPath $path -Destination (Join-Path $project $file)}
+          }
+          Push-Location $project
+          try {
+            flutter pub get
+            if($LASTEXITCODE -ne 0){throw 'pub get failed'}
+            if($IsWindows){
+              $env:CASSETTE_THEME_TEXT_FONT=Join-Path $env:WINDIR 'Fonts/segoeui.ttf'
+            }else{
+              $env:CASSETTE_THEME_TEXT_FONT=(fc-match -f '%{file}' 'DejaVu Sans').Trim()
+              if($LASTEXITCODE -ne 0){throw 'fc-match failed'}
+            }
+            $fontRoot=Join-Path $env:CASSETTE_REVIEW_SDK 'bin/cache/artifacts'
+            $material=Get-ChildItem -LiteralPath $fontRoot -Recurse -File -Filter 'MaterialIcons-Regular.otf' | Select-Object -First 1
+            if($null -eq $material){throw 'Official Flutter Material Icons font unavailable'}
+            $env:CASSETTE_THEME_ICON_FONT=$material.FullName
+            foreach($font in @($env:CASSETTE_THEME_TEXT_FONT,$env:CASSETTE_THEME_ICON_FONT)){
+              if(!(Test-Path -LiteralPath $font -PathType Leaf) -or (Get-Item -LiteralPath $font).Length -lt 1024){throw 'Local review font unavailable'}
+            }
+            flutter test --dart-define=CASSETTE_THEME_REVIEW=true --update-goldens test/theme_review_test.dart
+            if($LASTEXITCODE -ne 0){throw 'Actual Flutter widget review failed'}
+          }finally{Pop-Location}
+      - name: Verify and collect exact set of 16 review PNGs
+        env:
+          EXPECT_WIDTH: ${{ matrix.width }}
+          EXPECT_HEIGHT: ${{ matrix.height }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python .github/scripts/verify-theme-review.py
+          if($LASTEXITCODE -ne 0){throw 'Visual artifact validation failed'}
+      - name: Upload UI review screenshots only
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: theme-review-${{ matrix.platform }}
+          path: ${{ runner.temp }}/theme-review-output/
+          if-no-files-found: error
+          retention-days: 2
