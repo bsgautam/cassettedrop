@@ -10,7 +10,7 @@
 
 [![Live app](https://img.shields.io/badge/OPEN%20CASSETTEDROP-0B1525?style=for-the-badge&logo=vercel&logoColor=9cefe4)](https://cassettedrop.vercel.app/)
 [![MIT License](https://img.shields.io/badge/LICENSE-MIT-9cefe4?style=for-the-badge)](LICENSE)
-[![Native preview](https://img.shields.io/badge/NATIVE%20PREVIEW-0.1.0-f2cd87?style=for-the-badge)](https://github.com/bsgautam/cassettedrop/releases/tag/native-preview-v0.1.0)
+[![Native preview](https://img.shields.io/badge/NATIVE%20PREVIEW-0.1.1-f2cd87?style=for-the-badge)](https://github.com/bsgautam/cassettedrop/releases/tag/native-preview-v0.1.1)
 [![Web beta](https://img.shields.io/badge/WEB%20BETA-0.1.4-9cefe4?style=for-the-badge)](https://cassettedrop.vercel.app/app/)
 
 </div>
@@ -34,16 +34,26 @@
 
 ## Download
 
-CassetteDrop Native Preview v0.1.0 is built with Flutter for Windows and Android. These are standalone native apps, not browser launchers. Compilation and automated tests have passed; physical-device transfer testing is still pending. The browser transfer workspace remains available separately.
+CassetteDrop Native Preview v0.1.1 is built with Flutter for Windows and Android. These are standalone native apps, not browser launchers. The native preview includes short one-scan local pairing, a manual pairing fallback, and an updated Windows layout. Automated local security tests passed; native pairing and transfer on physical devices are still unverified. The browser transfer workspace remains available separately.
 
 | Platform | Package |
 | :-- | :-- |
-| Windows x64 | [Native setup ZIP](https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.0/CassetteDrop-Native-Windows-x64-Setup.zip) — extract and run the unsigned installer; SmartScreen may warn |
-| Android ARM64 | [Native preview APK](https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.0/CassetteDrop-Flutter-Android-arm64.apk) — test-signed, Android 8+ |
+| Windows x64 | [Native setup ZIP](https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.1/CassetteDrop-Native-Windows-x64-Setup.zip) — extract and run the unsigned installer; SmartScreen may warn |
+| Android ARM64 | [Native preview APK](https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.1/CassetteDrop-Flutter-Android-arm64.apk) — test-signed, Android 8+ |
 | Web browser | [Open CassetteDrop](https://cassettedrop.vercel.app/app/) |
-| Release notes & checksums | [Native preview v0.1.0](https://github.com/bsgautam/cassettedrop/releases/tag/native-preview-v0.1.0) |
+| Release notes & checksums | [Native preview v0.1.1](https://github.com/bsgautam/cassettedrop/releases/tag/native-preview-v0.1.1) |
 
 ## Start sharing
+
+### One-scan native pairing (Windows → Android)
+
+1. Open CassetteDrop on Windows and Android. Connect both devices to the same private IPv4 /24 network, usually the same Wi-Fi/router. A guest network with device isolation may not work.
+2. Create a short pairing QR on Windows, then scan it with CassetteDrop on Android. If Windows Firewall requests network access, allow private networks only; do not disable the firewall.
+3. Review and accept the connection in the apps. Pairing exchanges encrypted, authenticated handshake data locally; no cloud pairing or file relay is involved.
+
+This is a preview feature. The local protocol security fixture passed 43 assertions; physical Windows-to-Android pairing and transfer still need real-device testing. If short QR pairing cannot connect, use the two-way manual QR/clipboard flow below.
+
+### Manual pairing fallback (native or web)
 
 Open the installed native app or the [browser transfer workspace](https://cassettedrop.vercel.app/app/) on two devices. Pairing uses a manual invite/answer exchange. Create an invite and share its QR or copy its pairing link. On the receiving device, import the invite, confirm it and generate an answer. Send the answer back to the first device using supported QR scanning or the clipboard, then connect. Compare the matching pairing fingerprint before sending. Choose a file, review the receiver's accept/decline prompt (or opt in to trusted-session auto-save), then check the transfer verification status. QR encode/decode and pairing compression run locally; no QR API or signaling server is used.
 
@@ -51,8 +61,8 @@ The app does not upload your files to a file server. WebRTC's ordered, encrypted
 
 ## Install and limits
 
-- Windows: download the native setup ZIP, extract it and run the unsigned installer. The native app does not require a browser. Windows x64 only in this preview.
-- Android: open the test-signed ARM64 APK on Android 8 or newer. Your device may ask for permission to install an app from this source. Transfer notifications can be enabled on Android where permission is available. This preview is not a Play Store release.
+- Windows: download the native setup ZIP, extract it and run the unsigned installer. The native app does not require a browser. Windows x64 only in this preview. A desktop shortcut is optional; the updated desktop layout uses a 1170 × 764 logical-pixel outer window at 100% DPI, with screen/accessibility clamping.
+- Android: open the test-signed ARM64 APK on Android 8 or newer. Your device may ask for permission to install an app from this source. Transfer notifications can be enabled on Android where permission is available. An earlier test-signed preview may need to be uninstalled before reinstalling. This preview is not a Play Store release.
 - Web alternative: the browser workspace remains at https://cassettedrop.vercel.app/app/. Browser install and transfer behavior depend on the browser and OS.
 - Keep both apps open. Background receiving is not guaranteed.
 - Browser memory receiver has a 128 MiB cap. Supported desktop Chrome/Edge may stream directly to a user-selected writable file; storage, OS and connection constraints still apply. One file at a time; interrupted transfers restart, not resume.
@@ -65,6 +75,6 @@ Native Flutter clients and a separate static HTML/CSS/JS browser app deployed on
 
 `dist/` is the web app; `packages/` contains historical browser launcher source. The native Flutter source is available in the release-linked source tree. To run locally for development use `python3 -m http.server --directory dist 8771`; secure contexts (HTTPS or localhost) are required.
 
-**Beta verification:** desktop/mobile layouts, source validation, native package hashes, and transfer protocol tests are checked separately. An in-process 16 MiB + 17-byte transfer using the actual file protocol passed byte-for-byte SHA-256 comparison, rejection, filename sanitization and cancellation; this is not an ICE/WebRTC network test. Cloud-browser networking can prevent ICE candidate collection; actual physical-device and remote-network compatibility need testing. The Windows and Android native preview builds have passed compilation and automated protocol tests, but native runtime transfer on physical devices is not verified yet.
+**Beta verification:** desktop/mobile layouts, source validation, native package hashes, and transfer protocol tests are checked separately. An in-process 16 MiB + 17-byte transfer using the actual file protocol passed byte-for-byte SHA-256 comparison, rejection, filename sanitization and cancellation; this is not an ICE/WebRTC network test. Cloud-browser networking can prevent ICE candidate collection; actual physical-device and remote-network compatibility need testing. The Windows and Android native preview builds have passed compilation and automated protocol tests; the new local one-scan pairing security fixture passed 43 assertions. Native runtime pairing and transfer on physical devices remain unverified.
 
 MIT License. © 2026 Bhopendra Singh Gautam.
