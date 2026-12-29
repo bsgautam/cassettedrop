@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1525">
+<title>CassetteDrop Privacy Policy | Data and Permissions</title>
+<meta name="description" content="Learn how CassetteDrop handles peer-to-peer file sharing, local history, QR scanning, device permissions, and third-party networking services.">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<link rel="canonical" href="https://cassettedrop.vercel.app/privacy/">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="CassetteDrop">
+<meta property="og:title" content="CassetteDrop Privacy Policy | Data and Permissions">
+<meta property="og:description" content="Learn how CassetteDrop handles peer-to-peer file sharing, local history, QR scanning, device permissions, and third-party networking services.">
+<meta property="og:url" content="https://cassettedrop.vercel.app/privacy/">
+<meta property="og:image" content="https://cassettedrop.vercel.app/icon-512.png">
+<meta property="og:image:alt" content="CassetteDrop cassette logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="CassetteDrop Privacy Policy | Data and Permissions">
+<meta name="twitter:description" content="Learn how CassetteDrop handles peer-to-peer file sharing, local history, QR scanning, device permissions, and third-party networking services.">
+<meta name="twitter:image" content="https://cassettedrop.vercel.app/icon-512.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="privacy-page">
+<header>
+  <a class="brand" href="/"><span class="logomark" aria-hidden="true"><img src="/icon-192.png" alt="" width="192" height="192" decoding="async"></span>CassetteDrop</a>
+  <nav aria-label="Website"><a href="/">Home</a><a href="/app/">Open app</a></nav>
+</header>
+<main class="privacy-content">
+  <section class="privacy-intro" aria-labelledby="privacy-title">
+    <div class="eyebrow">PRIVATE BY DESIGN</div>
+    <h1 id="privacy-title">Privacy policy</h1>
+    <p class="privacy-lead">CassetteDrop helps you transfer files directly between devices. This notice explains what the current public apps handle, what stays on your device, and where third-party services may process information.</p>
+    <p class="muted">Updated <time datetime="2026-12-29">29 December 2026</time> · Windows v0.1.3, Android v0.1.1 and Web beta v0.1.4.</p>
+    <a class="btn" href="/">Back to CassetteDrop</a>
+  </section>
+  <section class="privacy-panel" aria-labelledby="transfer-data">
+    <h2 id="transfer-data">1. File transfers and connection information</h2>
+    <p>CassetteDrop transfers file bytes directly to the device you pair with using an encrypted peer-to-peer WebRTC connection, when the network supports it. It does not upload the files you transfer to a CassetteDrop server, provide cloud file storage, or configure a TURN relay. The receiving peer receives the offered file name and size, your shared device label, and the file contents when the transfer proceeds.</p>
+    <p>Native Quick Pair is designed for a local private network. Manual pairing, including the browser workspace, uses Google's public STUN service at <code>stun.l.google.com:19302</code> to discover a possible direct network path. A STUN service can observe connection-related details such as the public network address and port. It is distinct from file storage and does not relay the transfer file through CassetteDrop. Direct connections can fail on restricted networks.</p>
+    <p>Pairing QR codes and links contain temporary session and connection information. Keep them private, share only with a trusted device, and use the fingerprint review in manual pairing when trusting a session. CassetteDrop cannot control what a receiving device does with files you send.</p>
+  </section>
+  <section class="privacy-panel" aria-labelledby="local-data">
+    <h2 id="local-data">2. Data stored or saved on your devices</h2>
+    <ul>
+      <li><strong>Device name:</strong> the browser uses local storage or session storage; native apps save the label in their local app data.</li>
+      <li><strong>Transfer history:</strong> up to 30 local entries show file name, direction, peer label, size, time and transfer status. Native history may also include the save location or a local private file path. It is not a cloud-synced account history.</li>
+      <li><strong>Files:</strong> the app accesses the files you select. It may hold data temporarily while transferring or verifying files. The browser saves to your chosen or browser-managed location. Native apps can save received verified files to Downloads/CassetteDrop where supported or keep an app-private copy. Saved files remain on the receiving device.</li>
+      <li><strong>Web shell:</strong> a service worker caches the static browser app for availability. It is not a cache of the files you transfer.</li>
+    </ul>
+    <p><strong>Clear History removes the local history entries, not the actual saved files.</strong> Use your file manager to manage downloads. You can change your device name, clear browser site data, or use the operating system's app-data controls. Export or back up app-private files you want to keep before clearing app data or uninstalling.</p>
+  </section>
+  <section class="privacy-panel" aria-labelledby="permissions">
+    <h2 id="permissions">3. Camera, files and notifications</h2>
+    <p><strong>Camera:</strong> Android and compatible browser QR scanning uses the camera only for a pairing scan when you choose that feature and grant permission. The browser also supports QR image selection and manual pairing. The app processes pairing QR codes on the device; no CassetteDrop service uploads your camera feed. The Windows native app uses manual link entry for scanning alternatives.</p>
+    <p><strong>File access:</strong> your operating system or browser file picker lets you select files to send or a supported save destination. Received verified files are saved locally, subject to the chosen app setting, platform permissions and available storage.</p>
+    <p><strong>Notifications:</strong> Android and compatible browsers can show local transfer notifications if you enable them and grant permission. A notification can reveal transfer status and, depending on the platform, a file name on your own screen. You can turn notifications off in app or system settings. Camera and notification permissions can be revoked through your browser or operating system.</p>
+  </section>
+  <section class="privacy-panel" aria-labelledby="android-mlkit">
+    <h2 id="android-mlkit">4. Android QR scanning and Google ML Kit</h2>
+    <p>The current Android app uses the mobile_scanner library with Google ML Kit barcode scanning, including auto-zoom. Barcode recognition is performed on the device. Google's published ML Kit disclosure describes SDK diagnostics and usage analytics that can include device and app information, installation or other identifiers, latency, input/output size, API configuration and errors. When auto-zoom is used, Google also describes a temporary scanning-session identifier, zoom changes and predicted coordinates of possible barcode boxes.</p>
+    <p>Google says ML Kit performs input and result processing on-device without sending those inputs or results to its servers, but its SDK may connect for model or compatibility updates and sends performance/usage metrics. Google says the listed diagnostics are encrypted in transit. These practices are separate from CassetteDrop's direct file-transfer operation. For details, see <a href="https://developers.google.com/ml-kit/android-data-disclosure#barcode-scanning">Google ML Kit data disclosure</a>, <a href="https://developers.google.com/ml-kit/terms">ML Kit terms and privacy</a>, and <a href="https://policies.google.com/privacy">Google's privacy policy</a>. If you prefer not to use the camera scanner, use the manual pairing link.</p>
+  </section>
+  <section class="privacy-panel" aria-labelledby="services">
+    <h2 id="services">5. Website hosting and third-party services</h2>
+    <p>CassetteDrop does not require its own user account. The current app source has no first-party advertising or analytics integration, but using the website and third-party components can involve their own data handling. Vercel hosts the website and can process ordinary request/network information and security or operational logs. GitHub hosts the source and downloads and can process download and service request information under its own policy. Google services are used as described above.</p>
+    <p>Read the applicable provider policies: <a href="https://vercel.com/legal/privacy-notice">Vercel privacy notice</a>, <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a>, and <a href="https://policies.google.com/privacy">Google privacy policy</a>. CassetteDrop does not set the providers' independent retention or privacy settings.</p>
+  </section>
+  <section class="privacy-panel" aria-labelledby="choices">
+    <h2 id="choices">6. Your choices, safety and questions</h2>
+    <p>Send files only to people you trust, review incoming files before acceptance or enable trusted-session auto-save only when you intend it, and disconnect when finished. You can clear the on-device history, manage files separately, and revoke optional permissions. No service can guarantee security in every situation, including if a connected device or its user is untrusted.</p>
+    <p>CassetteDrop is an open-source project maintained by Bhopendra Singh Gautam. For general privacy questions or to report an issue, use the <a href="https://github.com/bsgautam/cassettedrop">project repository</a> and its available issue/contact options. Repository issues are public: don't include private files, pairing links, passwords, private network details or sensitive personal information there.</p>
+    <p>This notice applies to the public builds listed above. It will be updated when their relevant data handling changes. Separate development previews may have different features.</p>
+  </section>
+</main>
+<footer><span>© 2026 Bhopendra Singh Gautam · CassetteDrop</span><span class="footer-links"><a href="/">Home</a><a href="https://github.com/bsgautam/cassettedrop">Source code</a><a href="/LICENSE.txt">MIT license</a><a href="/THIRD_PARTY_NOTICES.txt">Third-party notices</a></span></footer>
+</body>
+</html>
