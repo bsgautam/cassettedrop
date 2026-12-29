@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
@@ -59,7 +60,7 @@ class _HomeState extends State<Home>{
     final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Auto-save from this peer?'),content:Text('Only for the active paired session with '+controller.peer+'. Incoming files will be accepted automatically and saved in Downloads or app-private storage. You can turn this off or cancel a transfer at any time. Never enable it for unknown peers.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Enable for session'))]));
     if(yes==true)await _run(()async{controller.trustForSession(true);});
   }
-  Widget panel({required Widget child})=>Container(margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(18),border:Border.all(color:border)),child:child);
+  Widget panel({required Widget child})=>Padding(padding:const EdgeInsets.only(bottom:12),child:Material(color:surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18),side:const BorderSide(color:border)),clipBehavior:Clip.antiAlias,child:Padding(padding:const EdgeInsets.all(16),child:child)));
   Widget statusChip()=>Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:7),decoration:BoxDecoration(color:controller.connected?const Color(0xff164039):const Color(0xff1b344b),borderRadius:BorderRadius.circular(24)),child:Text(controller.status,style:TextStyle(color:controller.connected?teal:Colors.white70,fontSize:12,fontWeight:FontWeight.w600)));
   @override Widget build(BuildContext context){
     return Scaffold(appBar:AppBar(backgroundColor:dark,title:const Row(children:[Icon(Icons.album_outlined,color:teal),SizedBox(width:8),Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_settings()])),bottomNavigationBar:NavigationBar(backgroundColor:const Color(0xff101e2f),selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:const [NavigationDestination(icon:Icon(Icons.swap_horiz),label:'Share'),NavigationDestination(icon:Icon(Icons.history),label:'History'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Settings')]));
@@ -68,7 +69,7 @@ class _HomeState extends State<Home>{
     final t=controller.transfer,pending=controller.pending,output=controller.output;
     return ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:[
       panel(child:Column(children:[
-        SizedBox(height:130,width:220,child:CustomPaint(painter:CassettePainter(active:t!=null))),
+        SizedBox(height:130,width:220,child:CassetteDeck(active:tab==0&&t!=null&&!t.canceled&&!t.finalizing&&t.done<t.size&&(t.direction=='recv'||t.accepted))),
         const SizedBox(height:8),Text('Direct file transfer',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.bold)),
         const Text('Native Android • private peer-to-peer',style:TextStyle(color:Colors.white60)),
         const SizedBox(height:15),SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:controller.canSend?_choose:null,icon:const Icon(Icons.folder_open),label:const Text('Choose files'))),
@@ -126,15 +127,40 @@ class _ScanPageState extends State<ScanPage>{
     const Padding(padding:EdgeInsets.all(18),child:Text('Point the camera at a CassetteDrop invite or answer QR. Codes are decoded locally.')),
   ]));
 }
+/// Only the cassette paint surface ticks. Layout and peer controls never
+/// rebuild on the animation frame. Reduced-motion preference stops the ticker.
+class CassetteDeck extends StatefulWidget{
+  final bool active;
+  const CassetteDeck({super.key,required this.active});
+  @override State<CassetteDeck> createState()=>_CassetteDeckState();
+}
+class _CassetteDeckState extends State<CassetteDeck> with SingleTickerProviderStateMixin{
+  late final AnimationController _turns=AnimationController(vsync:this,duration:const Duration(milliseconds:1800));
+  bool _reduceMotion=false;
+  void _sync(){
+    if(widget.active&&!_reduceMotion){if(!_turns.isAnimating)_turns.repeat();}
+    else if(_turns.isAnimating)_turns.stop();
+  }
+  @override void didChangeDependencies(){super.didChangeDependencies();_reduceMotion=MediaQuery.disableAnimationsOf(context);_sync();}
+  @override void didUpdateWidget(covariant CassetteDeck oldWidget){super.didUpdateWidget(oldWidget);_sync();}
+  @override Widget build(BuildContext context)=>RepaintBoundary(child:CustomPaint(painter:CassettePainter(active:widget.active,turns:_turns)));
+  @override void dispose(){_turns.dispose();super.dispose();}
+}
 class CassettePainter extends CustomPainter{
-  final bool active;CassettePainter({required this.active});
+  final bool active;final Animation<double> turns;
+  CassettePainter({required this.active,required this.turns}):super(repaint:turns);
   @override void paint(Canvas c,Size s){
     final p=Paint()..color=const Color(0xff234258);final r=RRect.fromRectAndRadius(Rect.fromLTWH(10,12,s.width-20,s.height-24),const Radius.circular(17));c.drawRRect(r,p);
     p.color=teal;p.style=PaintingStyle.stroke;p.strokeWidth=2;c.drawRRect(r,p);p.style=PaintingStyle.fill;
     p.color=const Color(0xff0b1c2a);c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(35,35,s.width-70,53),const Radius.circular(7)),p);
-    final y=61.5;for(final x in [s.width*.32,s.width*.68]){p.color=teal;c.drawCircle(Offset(x,y),18,p);p.color=dark;c.drawCircle(Offset(x,y),9,p);p.color=surface;c.drawCircle(Offset(x,y),4,p);}
+    final y=61.5;for(final x in [s.width*.32,s.width*.68]){
+      p.color=teal;c.drawCircle(Offset(x,y),18,p);p.color=dark;c.drawCircle(Offset(x,y),9,p);p.color=surface;c.drawCircle(Offset(x,y),4,p);
+      c.save();c.translate(x,y);c.rotate((x<s.width/2?1:-1)*turns.value*math.pi*2);
+      p.color=dark;p.strokeWidth=2;p.strokeCap=StrokeCap.round;
+      for(var k=0;k<6;k++){final a=k*math.pi/3;c.drawLine(Offset(math.cos(a)*10,math.sin(a)*10),Offset(math.cos(a)*16,math.sin(a)*16),p);}c.restore();
+    }
     p.color=active?teal:const Color(0xff476b81);c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(65,94,s.width-130,13),const Radius.circular(3)),p);
   }
-  @override bool shouldRepaint(CassettePainter old)=>old.active!=active;
+  @override bool shouldRepaint(CassettePainter old)=>old.active!=active||old.turns!=turns;
 }
 

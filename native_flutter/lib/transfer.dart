@@ -69,7 +69,18 @@ class TransferController extends ChangeNotifier {
   String get localName=>deviceName.trim().isEmpty?'My device':String.fromCharCodes(deviceName.trim().runes.take(50));
   bool get canSend=>connected&&peer.isNotEmpty&&pending==null&&transfer==null;
   bool get canTrust=>connected&&peer.isNotEmpty&&fingerprint.isNotEmpty&&fingerprintConfirmed&&pending==null&&transfer==null;
-  void _emit(){if(!_disposed)notifyListeners();}
+  // Throttle visual progress, never transfer work, ACKs or integrity checks.
+  final Stopwatch _paintClock=Stopwatch()..start();
+  int _lastPaintUs=-100000;
+  Timer? _pendingPaint;
+  static const int _paintIntervalUs=100000;
+  void _emit(){_pendingPaint?.cancel();_pendingPaint=null;if(!_disposed){_lastPaintUs=_paintClock.elapsedMicroseconds;notifyListeners();}}
+  void _emitProgress(){
+    if(_disposed)return;
+    final remaining=_paintIntervalUs-(_paintClock.elapsedMicroseconds-_lastPaintUs);
+    if(remaining<=0){_emit();return;}
+    _pendingPaint??=Timer(Duration(microseconds:remaining),(){_pendingPaint=null;_emit();});
+  }
   void error(Object e){detail=e.toString();_emit();}
   bool _live(int ep,[RTCPeerConnection? p])=>!_disposed&&_epoch==ep&&(p==null||identical(p,_pc));
   Future<File> _historyFile()async=>File((await getApplicationDocumentsDirectory()).path+'/cassettedrop-history.json');
@@ -177,7 +188,7 @@ class TransferController extends ChangeNotifier {
         final bytes=await input.read(min(chunkSize,t.size-offset));if(bytes.isEmpty)throw StateError('Source changed.');
         if(t.canceled||!_live(ep)||!identical(t,transfer))return;t.hash=digestChunk(t.hash,bytes);
         final ch=_dc;if(ch==null)throw StateError('Connection lost.');
-        await ch.send(RTCDataChannelMessage.fromBinary(bytes));offset+=bytes.length;detail='Sending '+t.name;_emit();
+        await ch.send(RTCDataChannelMessage.fromBinary(bytes));offset+=bytes.length;
       }
       if(t.canceled||!_live(ep)||!identical(t,transfer))return;
       await _ctl({'t':'end','id':t.id,'hash':hex(t.hash)});detail='Verifying '+t.name;_emit();
@@ -238,7 +249,7 @@ class TransferController extends ChangeNotifier {
       if(t==null||t.direction!='recv'||t.canceled||bytes.isEmpty||bytes.length>chunkSize||t.done+bytes.length>t.size||t.writer==null)throw StateError('Unexpected file chunk.');
       t.hash=digestChunk(t.hash,bytes);await t.writer!.writeFrom(bytes);
       if(!_live(ep)||t.canceled||!identical(t,transfer))return;
-      t.done+=bytes.length;detail='Receiving '+t.name;_emit();
+      t.done+=bytes.length;detail='Receiving '+t.name;if(t.done==t.size)_emit();else _emitProgress();
       if(t.done%windowSize==0||t.done==t.size)await _ctl({'t':'ack','id':t.id,'done':t.done});return;
     }
     final text=event.text;if(text.length>2000)throw StateError('Invalid peer message.');
@@ -258,14 +269,14 @@ class TransferController extends ChangeNotifier {
     final t=transfer;
     if(m['t']=='cancel'){if(t==null&&pending==null)return;if(m['id']!=null&&m['id']!=t?.id&&m['id']!=pending?.id)return;await _abort('Canceled by peer.');return;}
     if(t==null||t.canceled||m['id']!=t.id)return;
-    if(m['t']=='accept'&&t.direction=='send'&&!t.accepted){t.accepted=true;unawaited(_sendFile(t,ep));}
+    if(m['t']=='accept'&&t.direction=='send'&&!t.accepted){t.accepted=true;detail='Sending '+t.name;_emit();unawaited(_sendFile(t,ep));}
     else if(m['t']=='reject'&&t.direction=='send'){await _abort('Declined by receiver.');}
-    else if(m['t']=='ack'&&t.direction=='send'&&m['done'] is int&&m['done']>=t.acked&&m['done']<=t.size){t.done=t.acked=m['done'];_emit();}
+    else if(m['t']=='ack'&&t.direction=='send'&&m['done'] is int&&m['done']>=t.acked&&m['done']<=t.size){t.done=t.acked=m['done'];if(t.done==t.size)_emit();else _emitProgress();}
     else if(m['t']=='end'&&t.direction=='recv'){
       if(t.done!=t.size||m['hash']!=hex(t.hash)){await _ctl({'t':'cancel','id':t.id});throw StateError('Integrity verification failed; file not saved.');}
       detail='Integrity verified. Saving '+t.name+'…';_emit();await _saveIncoming(t,ep);
     }else if(m['t']=='complete'&&t.direction=='send'){if(m['hash']!=hex(t.hash))throw StateError('Peer reported wrong integrity.');t.done=t.size;await _finish(t,'Sent and verified: '+t.name);}
   }
-  @override void dispose(){_disposed=true;unawaited(reset(message:''));super.dispose();}
+  @override void dispose(){_disposed=true;_pendingPaint?.cancel();_pendingPaint=null;_paintClock.stop();unawaited(reset(message:''));super.dispose();}
 }
 
