@@ -1,0 +1,47 @@
+name: Publish verified Windows preview 0.1.3
+on:
+  push:
+    branches: [flutter-native-preview]
+    paths: ['.github/workflows/publish-native-windows-v013.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: bsgautam/cassettedrop
+    steps:
+      - name: Verify exact successful native-probe Windows build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh run view 52531993055 --repo "$GH_REPO" --json conclusion --jq .conclusion)" = success
+          test "$(gh run view 52531993055 --repo "$GH_REPO" --json headSha --jq .headSha)" = bab4c103329de3e8a3995226d579c75045fdd805
+          mkdir -p release
+          gh run download 52531993055 --repo "$GH_REPO" --name CassetteDrop-native-windows-x64 --dir release
+          (cd release && sed -i 's/\r$//' checksums-windows.txt && sha256sum -c checksums-windows.txt && cat checksums-windows.txt)
+          unzip -t release/CassetteDrop-Native-Windows-x64-Setup.zip >/dev/null
+          unzip -l release/CassetteDrop-Native-Windows-x64-Setup.zip | grep -F 'CassetteDrop-Native-Setup.exe'
+          unzip -l release/CassetteDrop-Native-Windows-x64-portable.zip | grep -F 'flutter_webrtc_plugin.dll'
+      - name: Publish Windows-only preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=native-windows-preview-v0.1.3
+          gh release create "$tag" --repo "$GH_REPO" --target bab4c103329de3e8a3995226d579c75045fdd805 --prerelease --title "CassetteDrop Windows native preview 0.1.3" --notes "Windows-only fix; keep Android v0.1.1. Actual native libWebRTC probe reproduced the prior Quick Pair rejection: default offer advertised audio, video and application. Explicit data-channel-only constraints now generate one application m-line and pass the unchanged strict LAN validator. The native production controller generated its real short token; a second local native peer using default answer behavior opened the data channel and verified test bytes. All 17 automated tests and native Windows installer/resizing smoke passed. Physical Windows-to-Android QR connection and transfer still need confirmation. Install over the previous Windows app after closing it; installer unsigned." \
+            release/CassetteDrop-Native-Windows-x64-Setup.zip \
+            release/CassetteDrop-Native-Setup.exe \
+            release/CassetteDrop-Native-Windows-x64-portable.zip \
+            release/checksums-windows.txt
+          gh release view "$tag" --repo "$GH_REPO" --json url,assets,isPrerelease
+      - name: Verify full public unauthenticated download
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error https://github.com/bsgautam/cassettedrop/releases/download/native-windows-preview-v0.1.3/CassetteDrop-Native-Windows-x64-Setup.zip -o public.zip
+          cmp release/CassetteDrop-Native-Windows-x64-Setup.zip public.zip
+          sha256sum public.zip
+          echo "PASS public full download identical to verified Windows CI artifact"
