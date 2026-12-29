@@ -1,5 +1,5 @@
 // Static application shell only. Never cache pairing links, user files, or package downloads.
-const CACHE='cassettedrop-shell-v014-platform-focus';
+const CACHE='cassettedrop-shell-v014-native-preview';
 const ASSETS=['./','./index.html','./app/','./app/index.html','./style.css','./app-ui.css','./app.js','./qr-core.js','./vendor/qrcode-generator.js','./vendor/jsQR.js','./landing.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('cassettedrop-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
