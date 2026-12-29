@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'update_check.dart';
+import 'store_build.dart';
 
 typedef WindowsUpdateCheck = Future<VerifiedWindowsUpdate?> Function(
   String installedVersion, {UpdateCancellation? cancellation});
@@ -48,11 +49,13 @@ class _UpdateBannerState extends State<UpdateBanner> with WidgetsBindingObserver
   @override
   void initState() {
     super.initState();
+    if(cassetteDropStoreBuild)return;
     WidgetsBinding.instance.addObserver(this);
     _scheduleCheck();
   }
 
   void _scheduleCheck() {
+    if(cassetteDropStoreBuild)return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_maybeCheck());
     });
@@ -60,12 +63,13 @@ class _UpdateBannerState extends State<UpdateBanner> with WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) unawaited(_maybeCheck());
+    if (!cassetteDropStoreBuild && state == AppLifecycleState.resumed && mounted) unawaited(_maybeCheck());
   }
 
   @override
   void didUpdateWidget(covariant UpdateBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if(cassetteDropStoreBuild)return;
     if (oldWidget.installedVersion != widget.installedVersion) {
       _checkCancellation?.cancel();
       _downloadCancellation?.cancel();
@@ -100,6 +104,7 @@ class _UpdateBannerState extends State<UpdateBanner> with WidgetsBindingObserver
   }
 
   Future<void> _maybeCheck() async {
+    if(cassetteDropStoreBuild)return;
     if (!mounted || widget.busy || _checking || _downloading) return;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
@@ -136,6 +141,7 @@ class _UpdateBannerState extends State<UpdateBanner> with WidgetsBindingObserver
   }
 
   Future<void> _startDownload() async {
+    if(cassetteDropStoreBuild)return;
     final update = _available;
     if (!mounted || widget.busy || _downloading || update == null ||
         !_newer(update, widget.installedVersion)) return;
@@ -210,7 +216,7 @@ class _UpdateBannerState extends State<UpdateBanner> with WidgetsBindingObserver
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    if(!cassetteDropStoreBuild)WidgetsBinding.instance.removeObserver(this);
     _checkCancellation?.cancel();
     _downloadCancellation?.cancel();
     _checkCancellation = null;
@@ -220,6 +226,7 @@ class _UpdateBannerState extends State<UpdateBanner> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
+    if(cassetteDropStoreBuild)return const SizedBox.shrink();
     final update = _available;
     if (update == null || !_newer(update, widget.installedVersion) ||
         _dismissedVersion == update.version) return const SizedBox.shrink();

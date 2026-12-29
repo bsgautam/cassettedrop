@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
+import 'store_build.dart';
 
 /// HTTPS publisher manifest and GitHub metadata are independently fetched.
 /// These integrity checks are not an OS code signature. Never executes packages.
@@ -169,6 +170,7 @@ class VerifiedWindowsUpdate {
 Future<VerifiedWindowsUpdate?> checkForWindowsUpdate(
   String installedVersion, {UpdateCancellation? cancellation}
 ) async {
+  if(cassetteDropStoreBuild)return null;
   if (!Platform.isWindows) throw const UpdateCheckException('Windows updates are not supported on this platform.');
   final current = UpdateVersion.parse(installedVersion);
   return _withSession(const Duration(seconds: 45), cancellation, (session) async {
@@ -189,6 +191,7 @@ Future<File> downloadVerifiedWindowsUpdate(
   UpdateCancellation? cancellation,
   void Function(int receivedBytes, int totalBytes)? onProgress,
 }) async {
+  if(cassetteDropStoreBuild)throw const UpdateCheckException('Microsoft Store manages updates.');
   if (!Platform.isWindows) throw const UpdateCheckException('Windows updates are not supported on this platform.');
   final release = update.release;
   if (!release.isNewerThan(installedVersion)) {
@@ -233,6 +236,7 @@ Future<File> storeVerifiedWindowsUpdateBytes(
   void Function()? checkOperation,
   void Function(int receivedBytes, int totalBytes)? onProgress,
 }) async {
+  if(cassetteDropStoreBuild)throw const UpdateCheckException('Microsoft Store manages updates.');
   void check() { cancellation?._check(); checkOperation?.call(); }
   check();
   final directory = await Directory.systemTemp.createTemp('cassettedrop-update-');

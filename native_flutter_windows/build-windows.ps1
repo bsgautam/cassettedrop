@@ -7,9 +7,11 @@ param(
   [string]$OutputDirectory = (Join-Path $PSScriptRoot 'output-windows'),
   [string]$IconPath = '',
   [switch]$InstallerSmoke,
-  [switch]$VisualReviewOnly
+  [switch]$VisualReviewOnly,
+  [switch]$StorePayloadReview
 )
 $ErrorActionPreference='Stop'
+if($StorePayloadReview -and ($InstallerSmoke -or $VisualReviewOnly)){throw 'Store payload review is separate from NSIS or standalone visual review'}
 $SourceRoot=(Resolve-Path -LiteralPath $SourceRoot).Path
 if(Test-Path -LiteralPath $ProjectDirectory){ throw "Choose a fresh disposable project directory: $ProjectDirectory" }
 if(Test-Path -LiteralPath $OutputDirectory){ throw "Choose a fresh output directory: $OutputDirectory" }
@@ -293,6 +295,26 @@ $frame=[regex]::Replace($frame,$dpiPattern,$dpiNew.Replace("`r`n","`n") + "`n")
 if($IconPath){
   Copy-Item -LiteralPath $IconPath -Destination (Join-Path $ProjectDirectory 'windows\runner\resources\app_icon.ico') -Force
 }
+# Review-only Store distribution metadata. Preserve the accepted owner
+# app source/UI/transfer logic; patch only generated Windows resource metadata.
+if($StorePayloadReview){
+  $rc=Join-Path $ProjectDirectory 'windows\runner\Runner.rc'
+  $resource=Get-Content -LiteralPath $rc -Raw
+  $versionLine=(Get-Content -LiteralPath (Join-Path $ProjectDirectory 'pubspec.yaml') | Select-String '^version: ([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$').Matches
+  if($versionLine.Count -ne 1){throw 'Expected exact semver+build from pubspec'}
+  $semver=$versionLine[0].Groups[1].Value
+  foreach($pair in @(
+    @('VALUE "FileDescription", "mobile"','VALUE "FileDescription", "CassetteDrop native Windows"'),
+    @('VALUE "InternalName", "mobile"','VALUE "InternalName", "CassetteDrop"'),
+    @('VALUE "OriginalFilename", "mobile.exe"','VALUE "OriginalFilename", "CassetteDrop.exe"'),
+    @('VALUE "ProductName", "mobile"','VALUE "ProductName", "CassetteDrop"'),
+    @('VALUE "ProductVersion", VERSION_AS_STRING',('VALUE "ProductVersion", "'+$semver+'"'))
+  )){
+    if([regex]::Matches($resource,[regex]::Escape($pair[0])).Count -ne 1){throw "Unexpected generated PE resource: $($pair[0])"}
+    $resource=$resource.Replace($pair[0],$pair[1])
+  }
+  [IO.File]::WriteAllText($rc,$resource,[Text.UTF8Encoding]::new($false))
+}
 Push-Location $ProjectDirectory
 try {
   RunFlutter pub get
@@ -308,6 +330,7 @@ try {
   }
   RunFlutter analyze --no-fatal-infos --no-fatal-warnings
   if(Test-Path 'test'){RunFlutter test}
+  if($StorePayloadReview){RunFlutter test --dart-define=CASSETTEDROP_STORE_BUILD=true test/store_update_policy_test.dart}
   # Opt-in Flutter widget renders of actual application palettes/layouts. These
   # are distinct from the native top-level HWND screenshot, never shipped.
   RunFlutter test --dart-define=CASSETTE_THEME_REVIEW=true --update-goldens test/theme_review_test.dart
@@ -352,7 +375,7 @@ try {
   if(!(Test-Path $visualPng)){throw 'Actual native Mini screenshot missing'}
   $visualHash=(Get-FileHash $appSo -Algorithm SHA256).Hash
   if($visualHash -eq $probeHash){throw 'Mini visual diagnostic entrypoint did not replace WebRTC diagnostic'}
-  RunFlutter build windows --release --target lib/main.dart
+  if($StorePayloadReview){RunFlutter build windows --release --target lib/main.dart --dart-define=CASSETTEDROP_STORE_BUILD=true}else{RunFlutter build windows --release --target lib/main.dart}
   $productionHash=(Get-FileHash $appSo -Algorithm SHA256).Hash
   if($productionHash -eq $probeHash -or $productionHash -eq $visualHash){throw 'Production Flutter app still contains diagnostic entrypoint'}
 }finally{Pop-Location}
@@ -366,6 +389,12 @@ CheckPE (Join-Path $release 'flutter_windows.dll') 0x8664
 $webrtc=@(Get-ChildItem -LiteralPath $release -Filter '*webrtc*.dll' -Recurse -File)
 if($webrtc.Count -lt 1){throw 'No native WebRTC plugin DLL found in Flutter Windows release; refuse to package an incomplete build.'}
 $webrtc | ForEach-Object {CheckPE $_.FullName 0x8664; Write-Host "Native WebRTC DLL: $($_.Name)"}
+if($StorePayloadReview){
+  $collector=Join-Path $SourceRoot 'future-store-msix\collect-store-payload-evidence.ps1'
+  if(!(Test-Path -LiteralPath $collector)){throw 'Store review evidence collector missing'}
+  & $collector -ProjectDirectory $ProjectDirectory -SourceRoot $SourceRoot -ReleaseDirectory $release -OutputDirectory $OutputDirectory
+  return # No NSIS, app-local CRT, installer, signing or MSIX packaging.
+}
 New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
 $stage=Join-Path $OutputDirectory 'payload'
 Copy-Item -LiteralPath $release -Destination $stage -Recurse

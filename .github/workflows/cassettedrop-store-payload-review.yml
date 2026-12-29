@@ -1,0 +1,57 @@
+name: CassetteDrop Store raw payload and license review
+on:
+  push:
+    branches:
+      - store-payload-review
+permissions:
+  contents: read
+jobs:
+  store-payload-review:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Parse exact packaging scripts before build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($relative in @('native_flutter_windows/build-windows.ps1','native_flutter_windows/run-mini-visual-probe.ps1','native_flutter_windows/future-store-msix/collect-store-payload-evidence.ps1','native_flutter_windows/future-store-msix/build-store-msix.ps1')){
+            $tokens=$null;$errors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE $relative),[ref]$tokens,[ref]$errors)|Out-Null
+            if($errors.Count){$errors|Format-List|Out-String|Write-Host;throw 'Review PowerShell parse failed'}
+          }
+      - name: Verify and install exact official Flutter SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $archive=Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          $url='https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.4-stable.zip'
+          curl.exe --fail --location --retry 2 --output $archive $url
+          if($LASTEXITCODE -ne 0){throw 'Flutter SDK download failed'}
+          $actual=(Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if($actual -ne 'e0a7cffff696d6ecb906d4d67b1366a2b35889927f833c47aa994266693bece2'){throw 'Official Flutter SDK SHA256 mismatch'}
+          $sdk=Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+          Expand-Archive $archive -DestinationPath $sdk
+          (Join-Path $sdk 'flutter\bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          'FLUTTER_SUPPRESS_ANALYTICS=true' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build actual Store variant, native tests, raw payload inventory
+        shell: pwsh
+        run: |
+          $root=Join-Path $env:GITHUB_WORKSPACE 'native_flutter_windows'
+          $out=Join-Path $env:RUNNER_TEMP 'cassettedrop-store-payload-review'
+          & "$root\build-windows.ps1" -SourceRoot $root -OutputDirectory $out -IconPath (Join-Path $env:GITHUB_WORKSPACE 'packages\windows\CassetteDrop.ico') -StorePayloadReview
+          if(!(Test-Path (Join-Path $out 'StorePayloadReviewEvidence.json'))){throw 'Store raw inventory absent'}
+          if(Get-ChildItem -LiteralPath $out -Recurse -File | Where-Object {$_.Extension -in '.msix','.appx','.msi','.pfx' -or $_.Name -like '*Setup.exe'}){throw 'Unexpected deployable package or signing material'}
+      - name: Upload license and actual raw inventory evidence only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: CassetteDrop-Store-payload-review-EVIDENCE-ONLY
+          path: |
+            ${{ runner.temp }}/cassettedrop-store-payload-review/StorePayloadReviewEvidence.json
+            ${{ runner.temp }}/cassettedrop-store-payload-review/resolved-pubspec.lock
+            ${{ runner.temp }}/cassettedrop-store-payload-review/payload/LICENSE.txt
+            ${{ runner.temp }}/cassettedrop-store-payload-review/payload/THIRD_PARTY_NOTICES.txt
+          if-no-files-found: error
+          retention-days: 3

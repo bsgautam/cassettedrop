@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Future-only template. build-store-msix.ps1 substitutes exact owner-provided
+     Partner Center values. Never submit this template with placeholders. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap10 rescap">
+  <Identity Name="__PARTNER_CENTER_IDENTITY_NAME__"
+            Publisher="__PARTNER_CENTER_PUBLISHER__"
+            Version="__PARTNER_CENTER_VERSION__"
+            ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>__PARTNER_CENTER_DISPLAY_NAME__</DisplayName>
+    <PublisherDisplayName>__PARTNER_CENTER_PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <!-- uap10 full-trust packaged classic app needs Windows 10 2004 or newer.
+         This is a proposed target minimum, not a physical compatibility claim. -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0"
+                        MaxVersionTested="__VALIDATED_WINDOWS_VERSION__"/>
+    <PackageDependency Name="__VALIDATED_VCLIBS_NAME__" Publisher="__VALIDATED_VCLIBS_PUBLISHER__"
+                       MinVersion="__VALIDATED_VCLIBS_VERSION__"/>
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us"/>
+  </Resources>
+  <Applications>
+    <Application Id="App" Executable="CassetteDrop.exe"
+                 uap10:RuntimeBehavior="packagedClassicApp"
+                 uap10:TrustLevel="mediumIL">
+      <uap:VisualElements DisplayName="__PARTNER_CENTER_DISPLAY_NAME__"
+          Description="Peer-to-peer file sharing with compatible trusted devices."
+          BackgroundColor="transparent"
+          Square150x150Logo="Assets\Square150x150Logo.png"
+          Square44x44Logo="Assets\Square44x44Logo.png"/>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <!-- Ordinary sockets/file picker for medium-IL desktop app do not require
+         AppContainer network capabilities. Explain LAN and STUN use in Store
+         disclosures; runFullTrust requires Store certification. -->
+    <rescap:Capability Name="runFullTrust"/>
+  </Capabilities>
+</Package>

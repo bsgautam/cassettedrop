@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "channel": "microsoft-store",
+  "architecture": "x64",
+  "sourceCommit": "<reviewed-store-source-commit>",
+  "storeBuildFlag": "CASSETTEDROP_STORE_BUILD=true",
+  "storeUpdaterDisabled": false,
+  "nativeGatePassed": false,
+  "storeVariantRuntimePassed": false,
+  "noticeAuditPassed": false,
+  "validatedWindowsVersion": "<actual-tested-os-version>",
+  "packageVersion": "<approved-store-version>",
+  "files": [
+    {
+      "path": "CassetteDrop.exe",
+      "size": 0,
+      "sha256": "<verified-sha256>"
+    }
+  ],
+  "vclibsFrameworkReviewed": false,
+  "vclibsIdentity": "<actual-retail-desktop-framework-name>",
+  "vclibsPublisher": "<actual-retail-framework-publisher>",
+  "vclibsMinVersion": "<actual-sdkmanifest-retail-minversion>",
+  "vclibsManifestSha256": "<actual-sdkmanifest-sha256>",
+  "vclibsRetailX64Sha256": "<actual-retail-x64-framework-package-sha256>",
+  "webrtcLicenseReportSha256": "<exact-target-license-report-sha256>",
+  "codecRightsEvidenceSha256": "<reviewed-codec-rights-evidence-sha256>",
+  "codecRightsReviewPassed": false
+}
