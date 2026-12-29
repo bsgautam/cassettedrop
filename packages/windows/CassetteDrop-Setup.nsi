@@ -10,10 +10,10 @@ InstallDirRegKey HKCU "Software\CassetteDrop" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "CassetteDrop"
-VIProductVersion "1.0.0.0"
+VIProductVersion "1.0.1.0"
 VIAddVersionKey /LANG=1033 "ProductName" "CassetteDrop"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.0.0"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.0.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.0.1"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.0.1"
 VIAddVersionKey /LANG=1033 "FileDescription" "CassetteDrop browser app launcher installer"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright CassetteDrop contributors"
 ShowInstDetails show
@@ -50,7 +50,7 @@ Section "CassetteDrop" Required
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "Software\CassetteDrop" "InstallDir" "$INSTDIR"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayName" "CassetteDrop"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayVersion" "1.0.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayVersion" "1.0.1"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "Publisher" "CassetteDrop"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayIcon" "$INSTDIR\CassetteDrop.ico"

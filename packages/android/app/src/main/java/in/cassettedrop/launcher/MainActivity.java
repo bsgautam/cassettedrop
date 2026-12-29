@@ -70,7 +70,7 @@ public class MainActivity extends Activity {
         gap(content,12);content.addView(status);
         open.setOnClickListener(v -> {
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://cassettedrop.vercel.app")));
+                startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://cassettedrop.vercel.app/app/")));
             } catch (ActivityNotFoundException e) {
                 status.setText("No browser detected. Install a browser first.");
             }

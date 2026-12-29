@@ -10,7 +10,7 @@
 
 [![Live app](https://img.shields.io/badge/OPEN%20CASSETTEDROP-0B1525?style=for-the-badge&logo=vercel&logoColor=9cefe4)](https://cassettedrop.vercel.app/)
 [![MIT License](https://img.shields.io/badge/LICENSE-MIT-9cefe4?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/BETA-0.1.1-f2cd87?style=for-the-badge)](https://cassettedrop.vercel.app/)
+[![Version](https://img.shields.io/badge/BETA-0.1.2-f2cd87?style=for-the-badge)](https://cassettedrop.vercel.app/)
 
 </div>
 
@@ -38,20 +38,20 @@ Actual CassetteDrop landing page.
 | :-- | :-- |
 | Windows | [Setup ZIP](https://cassettedrop.vercel.app/CassetteDrop-Windows-Setup.zip) — unsigned installer; browser app-mode launcher |
 | Android | [Companion test APK](https://cassettedrop.vercel.app/CassetteDrop-Android-companion.apk) — test-signed; opens the web app |
-| iOS & iPadOS | [Open in Safari](https://cassettedrop.vercel.app/) → Share → Add to Home Screen |
-| Every platform | [Open CassetteDrop](https://cassettedrop.vercel.app/) |
+| iOS & iPadOS | [Open in Safari](https://cassettedrop.vercel.app/app/) → Share → Add to Home Screen |
+| Every platform | [Open CassetteDrop](https://cassettedrop.vercel.app/app/) |
 | Package checksums | [SHA-256](https://cassettedrop.vercel.app/checksums.txt) |
 
 ## Start sharing
 
-Open https://cassettedrop.vercel.app/ on two devices. On one, create an invite and privately share the generated link with the other. On the other device, generate an answer and return it to the original inviting device. Compare the matching pairing fingerprint before sending. Choose a file; the receiver explicitly accepts or declines. Save the file and check the verification status.
+Open the dedicated transfer workspace at https://cassettedrop.vercel.app/app/ on two devices. The public landing page at https://cassettedrop.vercel.app/ contains downloads and install instructions only. On one, create an invite and privately share the generated link with the other. On the other device, generate an answer and return it to the original inviting device. Compare the matching pairing fingerprint before sending. Choose a file; the receiver explicitly accepts or declines. Save the file and check the verification status.
 
 The app does not upload your files to a file server. WebRTC's ordered, encrypted data channel handles transport. Pairing codes include temporary SDP/ICE information, so send them over a trusted channel, not publicly. Public STUN is used to attempt direct connectivity; no TURN relay, tracking, file storage, subscription or billing is configured. Same Wi-Fi is recommended. NAT/firewalls may prevent remote connections. Device names are user labels, not authenticated accounts.
 
 ## Install and limits
 
-- Windows: download the setup ZIP from the website, extract and run the unsigned per-user installer; no admin required. It opens the web transfer app using Chrome or Edge app mode. Alternatively install from Edge/Chrome directly.
-- Android: Chrome menu → Install app/Add to Home screen. The optional test-signed Android companion APK (Android 8+) opens the website; it is not a native transfer engine.
+- Windows: download the setup ZIP from the website, extract and run the unsigned per-user installer; no admin required. It opens the dedicated /app/ workspace using Chrome or Edge app mode, not the public website. Install the updated setup over the earlier Windows setup to refresh its shortcut. Alternatively install from Edge/Chrome directly.
+- Android: Chrome menu → Install app/Add to Home screen. The optional test-signed Android companion APK (Android 8+) opens the dedicated transfer app; it is not a native transfer engine. The 0.1.2 companion has a new test signing certificate: uninstall the older companion APK before installing this version if Android reports a signature mismatch. Browser PWA installations are unaffected.
 - iOS/iPadOS: Safari Share → Add to Home Screen. No native signed App Store build is included.
 - All platforms: keep both apps open. Native background receiving is not guaranteed. Notifications depend on browser and OS permissions.
 - Browser memory receiver has a 128 MiB cap. Supported desktop Chrome/Edge may stream directly to a user-selected writable file; storage, OS and connection constraints still apply. One file at a time; interrupted transfers restart, not resume.
