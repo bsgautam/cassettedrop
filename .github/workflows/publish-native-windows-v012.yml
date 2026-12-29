@@ -1,0 +1,46 @@
+name: Publish verified Windows preview 0.1.2
+on:
+  push:
+    branches: [flutter-native-preview]
+    paths: ['.github/workflows/publish-native-windows-v012.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: bsgautam/cassettedrop
+    steps:
+      - name: Verify successful Windows build and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh run view 52527481810 --repo "$GH_REPO" --json conclusion --jq .conclusion)" = success
+          mkdir -p release
+          gh run download 52527481810 --repo "$GH_REPO" --name CassetteDrop-native-windows-x64 --dir release
+          (cd release && sed -i 's/\r$//' checksums-windows.txt && sha256sum -c checksums-windows.txt && cat checksums-windows.txt)
+          unzip -t release/CassetteDrop-Native-Windows-x64-Setup.zip >/dev/null
+          unzip -l release/CassetteDrop-Native-Windows-x64-Setup.zip | grep -F 'CassetteDrop-Native-Setup.exe'
+          unzip -l release/CassetteDrop-Native-Windows-x64-portable.zip | grep -F 'flutter_webrtc_plugin.dll'
+      - name: Publish Windows-only preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=native-windows-preview-v0.1.2
+          gh release create "$tag" --repo "$GH_REPO" --target a153a511175bcae065090ff7a67f6fbbc2517d --prerelease --title "CassetteDrop Windows native preview 0.1.2" --notes "Windows-only update; keep Android v0.1.1. Restores normal resizing/maximize and fixes default visible physical footprint to 1170x764 pixels (clamped to available work area). Compact Quick Pair and manual fallback disclosure, explicit setup stages/errors/timeout/cancel, corrected multi-adapter local ICE default route when exact chosen host candidate exists. Optional desktop shortcut remains. 17 automated tests passed, including actual native Windows launch/window resize smoke and authenticated loopback security tests. Manual Android QR scanning was confirmed physically, but complete native Quick Pair and transfer still require device testing. Install over the existing Windows app after closing it; Windows installer is unsigned." \
+            release/CassetteDrop-Native-Windows-x64-Setup.zip \
+            release/CassetteDrop-Native-Setup.exe \
+            release/CassetteDrop-Native-Windows-x64-portable.zip \
+            release/checksums-windows.txt
+          gh release view "$tag" --repo "$GH_REPO" --json url,assets,isPrerelease
+      - name: Verify full public unauthenticated download
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error https://github.com/bsgautam/cassettedrop/releases/download/native-windows-preview-v0.1.2/CassetteDrop-Native-Windows-x64-Setup.zip -o public.zip
+          cmp release/CassetteDrop-Native-Windows-x64-Setup.zip public.zip
+          sha256sum public.zip
+          echo "PASS public full download identical to verified Windows CI artifact"
