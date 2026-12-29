@@ -31,7 +31,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${JAVA_HOME_17_X64:-}" ]]; then echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"; echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"; fi
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          MANAGER="$(command -v sdkmanager || find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -1 || true)"
+          if [[ -z "$MANAGER" || ! -x "$MANAGER" ]]; then echo "Android SDK manager unavailable on hosted runner" >&2; exit 1; fi
+          "$MANAGER" --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
       - name: Build and test native Flutter APK
         shell: bash
         run: |
