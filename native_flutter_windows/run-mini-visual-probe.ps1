@@ -110,7 +110,7 @@ public static class MiniVisualNative{
   function ReportVisualStage {
     $label=SafeVisualStage
     $native=@()
-    try{if(Test-Path -LiteralPath $nativeStage){$native=@(Get-Content -LiteralPath $nativeStage | Select-Object -Last 32 | Where-Object {$_ -match '^review_[a-z_]{1,50}$'})}}catch{}
+    try{if(Test-Path -LiteralPath $nativeStage){$native=@(Get-Content -LiteralPath $nativeStage | Select-Object -Last 128 | Where-Object {$_ -match '^review_[a-z_]{1,50}$'})}}catch{}
     $owned=[uint32]0
     [MiniVisualNative]::GetWindowThreadProcessId($hwnd,[ref]$owned)|Out-Null
     if($owned -ne $proc.Id){Write-Host "Mini review stage $label; native events: $($native -join ', '); HWND no longer owned/alive";return}

@@ -105,7 +105,7 @@ exit /b 0
   # Interactive desktop availability is a requirement, not a silent skip.
   Invoke-NativeReviewProcess $miniExe @() $work 'mini' 30000 'MINI_NATIVE_REVIEW_PASS'
 }
-if(!$VisualReviewOnly){Run-NativeBoundaryReviews}
+Run-NativeBoundaryReviews # Also exercise real native message-pump on isolated visual review
 RunFlutter --version
 # Flutter Windows compilation below validates the required Windows SDK; skip unrelated Android doctor checks.
 RunFlutter create --platforms=windows --org=com.cassettedrop --project-name=mobile --no-pub $ProjectDirectory

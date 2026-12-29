@@ -25,10 +25,10 @@ class _VisualFixtureState extends State<_VisualFixture>{
   final api=const WindowsMiniWindowApi();
   Timer? _timeout;
   final _nativeEvents=<String>[];
-  static const _allowedNativeEvents={'review_enter_started','review_enter_pending','review_enter_immediate','review_timer_armed','review_tick_started','review_tick_pending','review_tick_settled','review_tick_failed','review_reply_start','review_reply_end','review_timer_failed'};
+  static const _allowedNativeEvents={'review_enter_immediate','review_enter_pending','review_enter_started','review_position_ready','review_position_start','review_region_ready','review_region_start','review_reply_end','review_reply_start','review_rollback','review_snapshot_ready','review_snapshot_start','review_start_dispatch','review_start_queued','review_style_ready','review_style_start','review_tick_failed','review_tick_pending','review_tick_settled','review_tick_started','review_timer_armed','review_timer_failed','review_verify_ready'};
   @override void initState(){super.initState();
     WindowsMiniWindowApi.channel.setMethodCallHandler((call)async{
-      if(_allowedNativeEvents.contains(call.method)&&_nativeEvents.length<32){
+      if(_allowedNativeEvents.contains(call.method)&&_nativeEvents.length<128){
         _nativeEvents.add(call.method);
         try{File('${widget.readyPath}.native-stage').writeAsStringSync(_nativeEvents.join('\n'),flush:true);}catch(_){}
       }
