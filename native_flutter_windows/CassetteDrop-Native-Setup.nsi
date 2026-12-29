@@ -16,10 +16,10 @@ InstallDirRegKey HKCU "Software\CassetteDrop" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "CassetteDrop Native"
-VIProductVersion "0.1.0.0"
+VIProductVersion "0.1.1.0"
 VIAddVersionKey /LANG=1033 "ProductName" "CassetteDrop"
-VIAddVersionKey /LANG=1033 "ProductVersion" "0.1.0"
-VIAddVersionKey /LANG=1033 "FileVersion" "0.1.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "0.1.1"
+VIAddVersionKey /LANG=1033 "FileVersion" "0.1.1"
 VIAddVersionKey /LANG=1033 "FileDescription" "CassetteDrop native Flutter Windows x64 preview installer"
 !ifdef APPICON
   !define MUI_ICON "${APPICON}"
@@ -33,6 +33,7 @@ VIAddVersionKey /LANG=1033 "FileDescription" "CassetteDrop native Flutter Window
 !define MUI_FINISHPAGE_RUN_TEXT "Open CassetteDrop now"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -49,7 +50,7 @@ Section "CassetteDrop Native" Required
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\CassetteDrop" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayName" "CassetteDrop"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayVersion" "0.1.0 Native Preview"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayVersion" "0.1.1 Native Preview"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "Publisher" "CassetteDrop"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "DisplayIcon" "$INSTDIR\native\CassetteDrop.exe"
@@ -60,9 +61,28 @@ Section "CassetteDrop Native" Required
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop" "EstimatedSize" $0
 SectionEnd
 
+; Optional shortcut is selected by default and only creates our own link.
+Section "Create desktop shortcut" DesktopShortcut
+  SetShellVarContext current
+  SetOutPath "$INSTDIR\native"
+  ReadRegDWORD $0 HKCU "Software\CassetteDrop" "DesktopShortcutCreated"
+  ${If} $0 != 1
+    IfFileExists "$DESKTOP\CassetteDrop.lnk" shortcut_done
+  ${EndIf}
+  ClearErrors
+  CreateShortcut "$DESKTOP\CassetteDrop.lnk" "$INSTDIR\native\CassetteDrop.exe"
+  IfErrors shortcut_done
+  WriteRegDWORD HKCU "Software\CassetteDrop" "DesktopShortcutCreated" 1
+  shortcut_done:
+SectionEnd
+
 Section "Uninstall"
   SetShellVarContext current
   Delete "$SMPROGRAMS\CassetteDrop.lnk"
+  ReadRegDWORD $0 HKCU "Software\CassetteDrop" "DesktopShortcutCreated"
+  ${If} $0 == 1
+    Delete "$DESKTOP\CassetteDrop.lnk"
+  ${EndIf}
   ; Only the exact installer-owned native app directory and old launcher files.
   ; Downloads, browser data and user preferences are not deleted.
   RMDir /r "$INSTDIR\native"
@@ -74,3 +94,13 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CassetteDrop"
   DeleteRegKey HKCU "Software\CassetteDrop"
 SectionEnd
+
+; CI and unattended installs can explicitly opt out, equivalent to clearing the checkbox.
+Function .onInit
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/NODESKTOPSHORTCUT" $R1
+  IfErrors shortcut_default
+  SectionSetFlags ${DesktopShortcut} 0
+  shortcut_default:
+FunctionEnd

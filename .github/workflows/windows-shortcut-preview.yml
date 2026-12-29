@@ -1,0 +1,93 @@
+name: CassetteDrop Windows optional shortcut installer
+on:
+  push:
+    branches: [flutter-native-preview]
+    paths: ['.github/workflows/windows-shortcut-preview.yml']
+permissions:
+  contents: write
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Repackage verified Flutter Windows payload with optional shortcut
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'shortcut-release'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $portable=Join-Path $dir 'portable.zip'
+          curl.exe --fail --location --silent --show-error 'https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.0/CassetteDrop-Native-Windows-x64-portable.zip' -o $portable
+          if($LASTEXITCODE -ne 0){throw 'Payload download failed'}
+          if((Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'bd807510e631706df32144e962c54bc089e7d21d66c5ded97ab86de1887864a2'){throw 'Original native Flutter payload hash mismatch'}
+          $stage=Join-Path $dir 'payload'
+          Expand-Archive $portable -DestinationPath $stage
+          $exe=Join-Path $stage 'CassetteDrop.exe'
+          foreach($file in @('CassetteDrop.exe','flutter_windows.dll','flutter_webrtc_plugin.dll','libwebrtc.dll','data/app.so')){if(!(Test-Path (Join-Path $stage $file))){throw "Native payload missing $file"}}
+          $setup=Join-Path $dir 'CassetteDrop-Native-Setup.exe'
+          $nsis=(Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          if(!$nsis){$nsis=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe'}
+          if(!(Test-Path $nsis)){throw 'Hosted NSIS unavailable'}
+          $source=Join-Path $env:GITHUB_WORKSPACE 'native_flutter_windows\CassetteDrop-Native-Setup.nsi'
+          $icon=Join-Path $env:GITHUB_WORKSPACE 'packages\windows\CassetteDrop.ico'
+          & $nsis '/V2' "/DPAYLOAD=$stage" "/DOUTPUT=$setup" "/DAPPICON=$icon" $source
+          if($LASTEXITCODE -ne 0 -or !(Test-Path $setup)){throw 'Installer compile failed'}
+          $installed=Join-Path $env:LOCALAPPDATA 'CassetteDrop'
+          $installedExe=Join-Path $installed 'native\CassetteDrop.exe'
+          $uninstall=Join-Path $installed 'Uninstall.exe'
+          $desktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'CassetteDrop.lnk'
+          $start=Join-Path ([Environment]::GetFolderPath('Programs')) 'CassetteDrop.lnk'
+          if((Test-Path $installed) -or (Test-Path $desktop) -or (Test-Path $start)){throw 'Smoke needs fresh runner'}
+          $shell=New-Object -ComObject WScript.Shell
+          function Install([string]$installArgs){
+            $p=Start-Process -FilePath $setup -ArgumentList $installArgs -Wait -PassThru
+            if($p.ExitCode -ne 0 -or !(Test-Path $installedExe)){throw 'Install failed'}
+            if((Get-FileHash $installedExe).Hash -ne (Get-FileHash $exe).Hash){throw 'Installed native executable changed'}
+            if(!(Test-Path $start) -or $shell.CreateShortcut($start).TargetPath -ne $installedExe){throw 'Start menu shortcut missing or wrong'}
+          }
+          function RemoveInstalled(){
+            $p=Start-Process -FilePath $uninstall -ArgumentList '/S' -Wait -PassThru
+            if($p.ExitCode -ne 0 -or (Test-Path $installedExe) -or (Test-Path $start)){throw 'Uninstaller failed'}
+          }
+          Install '/S'
+          if(!(Test-Path $desktop) -or $shell.CreateShortcut($desktop).TargetPath -ne $installedExe){throw 'Default-selected shortcut missing or wrong'}
+          RemoveInstalled
+          if(Test-Path $desktop){throw 'Installer-owned desktop shortcut not removed'}
+          Install '/S /NODESKTOPSHORTCUT'
+          if(Test-Path $desktop){throw 'Opt-out incorrectly created shortcut'}
+          RemoveInstalled
+          $unrelated=$shell.CreateShortcut($desktop)
+          $unrelated.TargetPath=Join-Path $env:WINDIR 'notepad.exe'
+          $unrelated.Save()
+          $oldHash=(Get-FileHash $desktop).Hash
+          Install '/S'
+          if((Get-FileHash $desktop).Hash -ne $oldHash){throw 'Existing unrelated desktop shortcut overwritten'}
+          RemoveInstalled
+          if(!(Test-Path $desktop) -or (Get-FileHash $desktop).Hash -ne $oldHash){throw 'Existing unrelated desktop shortcut removed'}
+          Remove-Item -LiteralPath $desktop
+          Write-Host 'PASS default shortcut, explicit opt-out, unrelated link preservation, Start menu and uninstaller, identical Flutter executable'
+          $readme=Join-Path $dir 'README-Windows.txt'
+          @'
+          CassetteDrop native Flutter Windows x64 preview
+          Extract ZIP and run CassetteDrop-Native-Setup.exe.
+          Choose the optional Create desktop shortcut checkbox (selected by default).
+          Start menu entry is always available. This is an installer-only 0.1.1 update; app payload is unchanged.
+          Installer is unsigned; test on your own device. No browser wrapper.
+          '@ | Set-Content -LiteralPath $readme -Encoding utf8
+          $zip=Join-Path $dir 'CassetteDrop-Native-Windows-x64-Setup.zip'
+          Compress-Archive -LiteralPath @($setup,$readme) -DestinationPath $zip -CompressionLevel Optimal
+          $checks=Join-Path $dir 'checksums-windows.txt'
+          foreach($item in @($setup,$zip)){
+            "$( (Get-FileHash $item -Algorithm SHA256).Hash.ToLowerInvariant() )  $([IO.Path]::GetFileName($item))" | Add-Content -LiteralPath $checks -Encoding utf8
+          }
+      - name: Publish tested installer-only preview release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'shortcut-release'
+          gh release create native-windows-preview-v0.1.1 --repo bsgautam/cassettedrop --target $env:GITHUB_SHA --prerelease --title 'CassetteDrop Windows installer 0.1.1' --notes 'Installer-only update: optional desktop shortcut selected by default, Start menu retained, verified unchanged native Flutter application payload. Existing users can create their own shortcut without reinstalling. Tests passed for selected/opt-out/preserved unrelated shortcut and install/uninstall. Unsigned Windows x64 preview.' (Join-Path $dir 'CassetteDrop-Native-Setup.exe') (Join-Path $dir 'CassetteDrop-Native-Windows-x64-Setup.zip') (Join-Path $dir 'checksums-windows.txt')
+          if($LASTEXITCODE -ne 0){throw 'Release failed'}
+          gh release view native-windows-preview-v0.1.1 --repo bsgautam/cassettedrop --json url,assets
