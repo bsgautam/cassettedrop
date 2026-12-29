@@ -21,7 +21,7 @@ def replace_once(s,old,new):
 def main():
     root=Path(sys.argv[1]).resolve()
     mode=sys.argv[2] if len(sys.argv)==3 else 'reduced'
-    if mode not in {'original','reduced'}: raise SystemExit('Review mode must be original or reduced')
+    if mode != 'reduced': raise SystemExit('This separately authorized source review branch is reduced-only')
     checked_head(root,BUILD)
     checked_head(root/"libwebrtc",WRAPPER)
     original=root/"scripts/build.py"
@@ -130,6 +130,17 @@ def main():
         review_json.dump(actual,f,indent=2)
     shutil.copy2(os.path.join(ctx.src_dir,'DEPS'),os.path.join(report,'DEPS.txt'))
     shutil.copy2(os.path.join(out,'args.gn'),os.path.join(report,'args.gn'))
+    # On the separately approved reduced review branch, check what GN
+    # actually wrote, not just the arguments passed to the command.
+    if '__REVIEW_MODE__' == 'reduced':
+        expected_reduced = {'target_cpu':'"x64"','ffmpeg_branding':'"Chromium"','proprietary_codecs':'false',
+                            'rtc_use_h264':'false','rtc_use_h265':'false'}
+        with open(os.path.join(out,'args.gn'),'r',encoding='utf-8') as f:
+            effective_args = f.read()
+        for key,value in expected_reduced.items():
+            prefix = r'(?:^|\\s)' + review_re.escape(key) + r'\\s*=\\s*'
+            if len(review_re.findall(prefix,effective_args))!=1 or not review_re.search(prefix+review_re.escape(value)+r'(?=\\s|$)',effective_args):
+                raise RuntimeError('Reduced GN argument missing or ambiguous: '+key)
     with open(os.path.join(report,'gclient-revinfo.txt'),'w',encoding='utf-8') as f:
         f.write(capture(['gclient','revinfo','-a'],cwd=ctx.gclient_dir))
     target='//libwebrtc:libwebrtc'
