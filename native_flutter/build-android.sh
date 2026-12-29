@@ -43,6 +43,7 @@ p.write_text(s)
 PY
 cd "$PROJECT"
 flutter pub get
+python3 "$SOURCE/collect-native-notices.py" "$PROJECT" "$SOURCE"
 flutter analyze --no-fatal-infos --no-fatal-warnings
 if [[ -d test ]] && find test -type f -name '*_test.dart' | grep -q .; then flutter test; fi
 # Test APK: signed by the standard Flutter template's debug key, never a production signing key.
@@ -53,6 +54,9 @@ cp "$APK" "$OUT/CassetteDrop-Flutter-Android-arm64.apk"
 if [[ -f "$PROJECT/pubspec.lock" ]]; then cp "$PROJECT/pubspec.lock" "$OUT/pubspec.lock"; fi
 (cd "$OUT" && sha256sum CassetteDrop-Flutter-Android-arm64.apk > checksums.txt)
 unzip -t "$OUT/CassetteDrop-Flutter-Android-arm64.apk" >/dev/null
+unzip -p "$APK" assets/flutter_assets/assets/third_party_notices.txt | cmp - "$PROJECT/assets/third_party_notices.txt"
+cp "$PROJECT/assets/third_party_notices.txt" "$OUT/THIRD_PARTY_NOTICES.txt"
+cp "$ROOT/LICENSE" "$OUT/LICENSE.txt"
 if [[ -n "${ANDROID_HOME:-}" ]]; then
  VERIFY="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
  if [[ -x "$VERIFY" ]]; then "$VERIFY" verify --verbose --print-certs "$OUT/CassetteDrop-Flutter-Android-arm64.apk" >"$OUT/signature.txt"; fi

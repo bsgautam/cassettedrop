@@ -223,6 +223,8 @@ if($IconPath){
 Push-Location $ProjectDirectory
 try {
   RunFlutter pub get
+  & python (Join-Path $SourceRoot 'collect-native-notices.py') $ProjectDirectory $SourceRoot
+  if($LASTEXITCODE -ne 0){throw 'Resolved notice collection failed'}
   RunFlutter analyze --no-fatal-infos --no-fatal-warnings
   if(Test-Path 'test'){RunFlutter test}
   # Real native libWebRTC regression gate, alternate entrypoint only. Never package it.
@@ -232,6 +234,8 @@ try {
   & $probeScript -ProjectDirectory $ProjectDirectory -OutputPath $probeResult
   if(!(Test-Path $probeResult)){throw 'Native WebRTC probe result missing'}
   $probe=Get-Content -LiteralPath $probeResult -Raw | ConvertFrom-Json
+  if($probe.secureVaultProbe.writeRead -ne $true -or $probe.secureVaultProbe.deleted -ne $true){throw 'Actual Windows secure vault write/read/delete verification failed'}
+  Write-Host 'PASS actual native Windows secure vault write/read/delete fixture'
   $explicit=$probe.explicitDataOnlyOffer
   if($explicit.nativeOfferShape.mLineCount -ne 1 -or $explicit.nativeOfferShape.media[0].media -ne 'application' -or $explicit.validatorOutcome -ne 'accepted' -or $explicit.quickPairTokenCreated -ne $true){throw 'Actual native data-only offer did not pass strict LAN validation and token creation'}
   if($explicit.nativeDefaultAnswerShape.mLineCount -ne 1 -or $explicit.nativeDefaultAnswerShape.media[0].media -ne 'application' -or $explicit.localDataChannelBytesVerified -ne $true){throw 'Actual native default-answer compatibility/data-channel fixture failed'}
@@ -256,6 +260,14 @@ $webrtc | ForEach-Object {CheckPE $_.FullName 0x8664; Write-Host "Native WebRTC 
 New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
 $stage=Join-Path $OutputDirectory 'payload'
 Copy-Item -LiteralPath $release -Destination $stage -Recurse
+$collected=Join-Path $ProjectDirectory 'assets\third_party_notices.txt'
+$builtNotice=Join-Path $stage 'data\flutter_assets\assets\third_party_notices.txt'
+if(!(Test-Path $builtNotice) -or ((Get-FileHash $collected).Hash -ne (Get-FileHash $builtNotice).Hash)){throw 'Native notice asset missing or differs from resolved build notice'}
+$noticePath=Join-Path $OutputDirectory 'THIRD_PARTY_NOTICES.txt'
+$licensePath=Join-Path $OutputDirectory 'LICENSE.txt'
+Copy-Item -LiteralPath $collected -Destination $noticePath
+Copy-Item -LiteralPath (Join-Path $SourceRoot '..\LICENSE') -Destination $licensePath
+Copy-Item -LiteralPath $noticePath,$licensePath -Destination $stage
 # App-local Microsoft redistributable CRT from installed Visual Studio redist folder.
 $pf86=[Environment]::GetFolderPath('ProgramFilesX86')
 $vswhere=Join-Path $pf86 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -299,7 +311,7 @@ $portable=Join-Path $OutputDirectory 'CassetteDrop-Native-Windows-x64-portable.z
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($stage,$portable,[IO.Compression.CompressionLevel]::Optimal,$false)
 $zip=Join-Path $OutputDirectory 'CassetteDrop-Native-Windows-x64-Setup.zip'
-Compress-Archive -LiteralPath @($setup,$setupReadme) -DestinationPath $zip -CompressionLevel Optimal
+Compress-Archive -LiteralPath @($setup,$setupReadme,$noticePath,$licensePath) -DestinationPath $zip -CompressionLevel Optimal
 $archive=[IO.Compression.ZipFile]::OpenRead($zip)
 try{if(!($archive.Entries.FullName -contains 'CassetteDrop-Native-Setup.exe')){throw 'Installer missing in final ZIP'}}finally{$archive.Dispose()}
 $check=Join-Path $OutputDirectory 'checksums-windows.txt'

@@ -18,7 +18,7 @@ try{
   if(!(Test-Path -LiteralPath $exe)){throw 'Native diagnostic executable missing'}
   $env:CASSETTEDROP_CI_PROBE_OUTPUT=$OutputPath
   $process=Start-Process -FilePath $exe -ArgumentList @('"' + $OutputPath + '"') -WorkingDirectory (Split-Path -Parent $exe) -PassThru
-  if(!$process.WaitForExit(90000)){
+  if(!$process.WaitForExit(120000)){
     $process.Kill();$process.WaitForExit();throw 'Native diagnostic timed out'
   }
   if(!(Test-Path -LiteralPath $OutputPath)){throw 'Native diagnostic did not write a sanitized report'}

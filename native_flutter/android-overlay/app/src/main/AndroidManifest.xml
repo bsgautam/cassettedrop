@@ -9,6 +9,8 @@
         android:name="${applicationName}"
         android:icon="@drawable/cassette_icon"
         android:allowBackup="false"
+        android:fullBackupContent="@xml/cassettedrop_backup_rules"
+        android:dataExtractionRules="@xml/cassettedrop_data_extraction_rules"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"

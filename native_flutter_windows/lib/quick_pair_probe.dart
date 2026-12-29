@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'lan_pairing.dart';
 import 'transfer.dart';
 
@@ -161,6 +162,20 @@ Future<void> main(List<String> args)async{
       try{await controller.reset().timeout(const Duration(seconds:4));production['closed']=controller.quickToken==null;}catch(_){production['closed']=false;}
       controller.dispose();
     }
+  }
+  // Exercise the actual OS-backed plugin in the private CI runner with a
+  // disposable synthetic key. Never touch the production remembered record.
+  final vaultResult=<String,Object?>{'writeRead':false,'deleted':false};
+  result['secureVaultProbe']=vaultResult;
+  const vault=FlutterSecureStorage(wOptions:WindowsOptions(useBackwardCompatibility:false));
+  final key='cassettedrop_ci_probe_'+randomId(8),value='synthetic native vault fixture';
+  try{
+    await vault.write(key:key,value:value).timeout(const Duration(seconds:4));
+    vaultResult['writeRead']=await vault.read(key:key).timeout(const Duration(seconds:4))==value;
+  }catch(e){vaultResult['outcome']=_reason(e);}
+  finally{
+    try{await vault.delete(key:key).timeout(const Duration(seconds:4));vaultResult['deleted']=await vault.read(key:key).timeout(const Duration(seconds:4))==null;}
+    catch(e){vaultResult['cleanupOutcome']=_reason(e);}
   }
   final report=const JsonEncoder.withIndent('  ').convert(result);
   final path=args.isNotEmpty?args.first:Platform.environment[_probeOutput];

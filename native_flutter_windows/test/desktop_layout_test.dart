@@ -31,18 +31,21 @@ void main(){
       expect(find.byKey(const PageStorageKey('share-desktop-right')),findsOneWidget);
       expect(find.text('CassetteDrop © 2026 Bhopendra Singh Gautam').hitTestable(),findsOneWidget);
       expect(find.byKey(const Key('manual-link-input')),findsNothing);
-      await tester.tap(find.byKey(const Key('manual-pairing-toggle')));await tester.pumpAndSettle();
-      expect(find.text('Manual invite'),findsOneWidget);
-      await tester.ensureVisible(find.byKey(const Key('manual-link-input')));await tester.pumpAndSettle();
-      expect(find.byKey(const Key('manual-link-input')).hitTestable(),findsOneWidget);
+      expect(find.text('Manual pairing'),findsNothing);
+      expect(find.text('Quick pair').hitTestable(),findsOneWidget);
       expect(tester.takeException(),isNull);
       await tester.tap(find.text('History'));
       await tester.pumpAndSettle();
       expect(find.text('Transfer history').hitTestable(),findsOneWidget);
       expect(tester.takeException(),isNull);
+      await tester.tap(find.text('Credits'));await tester.pumpAndSettle();
+      expect(find.text('Credits & About').hitTestable(),findsOneWidget);
+      expect(find.text('Version 0.1.5 • Native Windows'),findsOneWidget);
+      await tester.tap(find.text('Settings'));await tester.pumpAndSettle();
+      expect(find.text('DEVICE IDENTITY').hitTestable(),findsOneWidget);expect(tester.takeException(),isNull);
    });
  }
- testWidgets('compact resized Windows viewport keeps controls and manual fallback accessible',(tester)async{
+ testWidgets('compact resized Windows viewport keeps Quick Pair and controls accessible',(tester)async{
    tester.view.devicePixelRatio=1;tester.view.physicalSize=const Size(544,368);
    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
    await tester.pumpWidget(const MaterialApp(home:Home(desktopPreview:true)));await tester.pumpAndSettle();
@@ -50,14 +53,7 @@ void main(){
    expect(list,findsOneWidget);
    expect(find.text('Quick pair').hitTestable(),findsOneWidget);
    final scrollable=find.descendant(of:list,matching:find.byType(Scrollable)).first;
-   final disclosure=find.byKey(const Key('manual-pairing-toggle'));
-   if(disclosure.evaluate().isEmpty)await tester.scrollUntilVisible(disclosure,100,scrollable:scrollable);
-   await tester.ensureVisible(disclosure);await tester.pumpAndSettle();
-   expect(disclosure.hitTestable(),findsOneWidget);
-   await tester.tap(disclosure);await tester.pumpAndSettle();
-   final manualInput=find.byKey(const Key('manual-link-input'));
-   await tester.ensureVisible(manualInput);await tester.pumpAndSettle();
-   expect(manualInput.hitTestable(),findsOneWidget);
+   expect(find.text('Manual pairing'),findsNothing);
    final choose=find.text('Choose files');
    if(choose.evaluate().isEmpty)await tester.scrollUntilVisible(choose,100,scrollable:scrollable);
    await tester.ensureVisible(choose);await tester.pumpAndSettle();
@@ -65,6 +61,10 @@ void main(){
    expect(tester.takeException(),isNull);
    await tester.tap(find.text('History'));await tester.pumpAndSettle();
    expect(find.text('Transfer history').hitTestable(),findsOneWidget);expect(tester.takeException(),isNull);
+   await tester.tap(find.text('Credits'));await tester.pumpAndSettle();
+   expect(find.text('Credits & About').hitTestable(),findsOneWidget);
+   await tester.tap(find.text('Settings'));await tester.pumpAndSettle();
+   expect(find.text('DEVICE IDENTITY').hitTestable(),findsOneWidget);expect(tester.takeException(),isNull);
  });
  for(final fails in [false,true]){
    testWidgets('IP selection shows progress then ${fails?'failure and retry':'automatic QR and reopen fallback'}',(tester)async{
@@ -73,13 +73,17 @@ void main(){
      final fixture=QuickFixtureController(fails);
      await tester.pumpWidget(MaterialApp(home:Home(desktopPreview:true,controllerOverride:fixture,lanAddressProvider:()async=>['192.168.4.12'])));
      await tester.pumpAndSettle();await tester.tap(find.text('Quick pair'));await tester.pumpAndSettle();
+     expect(find.text('Remember this device'),findsOneWidget);
+     expect(find.text('Auto-receive on future connections'),findsOneWidget);
+     if(!fails){await tester.tap(find.text('Remember this device'));await tester.pumpAndSettle();await tester.tap(find.text('Auto-receive on future connections'));await tester.pumpAndSettle();}
+     await tester.ensureVisible(find.text('Create & auto-save • 192.168.4.12'));
      await tester.tap(find.text('Create & auto-save • 192.168.4.12'));await tester.pump();await tester.pump(const Duration(milliseconds:200));
      expect(find.text('Preparing…'),findsOneWidget);
      expect(find.text('Cancel setup'),findsOneWidget);
      await tester.pump(const Duration(milliseconds:450));await tester.pumpAndSettle();
-     expect(fixture.selected,'192.168.4.12');expect(fixture.autoSaveRequested,true);
+     expect(fixture.selected,'192.168.4.12');expect(fixture.autoSaveRequested,true);expect(fixture.rememberRequested,!fails);expect(fixture.futureAutoReceiveRequested,!fails);
      if(fails){
-       expect(find.text('No host candidate for selected adapter. Use manual pairing.'),findsWidgets);
+       expect(find.text('No host candidate for selected adapter. Retry Quick Pair.'),findsWidgets);
        expect(find.text('Quick pair').hitTestable(),findsOneWidget);
        expect(find.byType(PairQrView),findsNothing);
      }else{
@@ -99,13 +103,13 @@ class QuickFixtureController extends TransferController{
   String? selected;
   QuickFixtureController(this.fails);
   @override Future<void> initialize()async{}
-  bool autoSaveRequested=false;
-  @override Future<void> createQuickInvite(String ip,{bool autoSave=false})async{
-    autoSaveRequested=autoSave;
+  bool autoSaveRequested=false,rememberRequested=false,futureAutoReceiveRequested=false;
+  @override Future<void> createQuickInvite(String ip,{bool autoSave=false,bool remember=false,bool futureAutoReceive=false})async{
+    autoSaveRequested=autoSave;rememberRequested=remember;futureAutoReceiveRequested=futureAutoReceive;
     selected=ip;pairing=true;status='Gathering local Wi-Fi route…';notifyListeners();
     await Future<void>.delayed(const Duration(milliseconds:500));
     pairing=false;
-    if(fails){status='Not connected';notifyListeners();throw StateError('No host candidate for selected adapter. Use manual pairing.');}
+    if(fails){status='Not connected';notifyListeners();throw StateError('No host candidate for selected adapter. Retry Quick Pair.');}
     quickToken='CDLAN1.'+('A'*83);quickExpiresAt=DateTime.now().add(const Duration(minutes:2));status='Waiting for phone';notifyListeners();
   }
 }
