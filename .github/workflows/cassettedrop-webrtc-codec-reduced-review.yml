@@ -1,0 +1,156 @@
+name: CassetteDrop Windows WebRTC native license review (no release)
+on:
+  push:
+    branches:
+      - store-webrtc-original-notice-review
+      - store-webrtc-codec-review-preview
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cassettedrop-webrtc-review-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  windows-review:
+    runs-on: windows-2022
+    timeout-minutes: 330
+    env:
+      DEPOT_TOOLS_UPDATE: '0'
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+      GYP_MSVS_VERSION: '2022'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Confirm free standard runner disk capacity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Path review-output | Out-Null
+          $disk=Get-PSDrive -Name C
+          if ($null -eq $disk.Free) { throw 'Unable to measure C: capacity' }
+          $free=[uint64]$disk.Free
+          @{ runner=$env:RUNNER_OS; freeBytes=$free; freeGiB=[Math]::Round($free/1GB,2); requiredGiB=60 } |
+            ConvertTo-Json | Set-Content review-output/preflight.json
+          Get-Content review-output/preflight.json
+          if($free -le 60GB){throw 'Insufficient free C: capacity for pinned WebRTC source build; stopping without cleanup or paid runners.'}
+          if(Test-Path 'C:\cdw'){throw 'Review work directory already exists; refuse to delete/reuse it.'}
+          if(Test-Path 'C:\cdw-build'){throw 'Review upstream clone directory already exists; refuse to delete/reuse it.'}
+      - name: Shallow checkout reviewed upstream revisions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          function Pin-Repo([string]$path,[string]$url,[string]$sha){
+            if(Test-Path $path){throw "Refusing to reuse $path"}
+            New-Item -ItemType Directory -Path $path -Force | Out-Null
+            git -C $path init
+            if($LASTEXITCODE){throw 'git init failed'}
+            git -C $path remote add origin $url
+            if($LASTEXITCODE){throw 'git remote failed'}
+            git -C $path fetch --depth=1 origin $sha
+            if($LASTEXITCODE){throw 'Pinned fetch unavailable'}
+            git -C $path checkout --detach FETCH_HEAD
+            if($LASTEXITCODE){throw 'Pinned checkout failed'}
+            $actual=(git -C $path rev-parse HEAD).Trim()
+            if($LASTEXITCODE -or $actual -ne $sha){throw 'Source pin mismatch'}
+          }
+          Pin-Repo 'C:\cdw-build' 'https://github.com/webrtc-sdk/webrtc-build.git' 'deee3315bb4973125f23026e0e78ce26541f988c'
+          Pin-Repo 'C:\cdw-build\libwebrtc' 'https://github.com/webrtc-sdk/libwebrtc-wrapper.git' '584149477d9c9232fc4ea47229d88a69e8201d10'
+          New-Item -ItemType Directory -Path 'C:\cdw\_source' -Force | Out-Null
+          Pin-Repo 'C:\cdw\_source\depot_tools' 'https://chromium.googlesource.com/chromium/tools/depot_tools.git' 'e3c9f56cb18a39d0986507614bcd38d33d5aaeba'
+          $mode=if($env:GITHUB_REF_NAME -eq 'store-webrtc-original-notice-review'){'original'}elseif($env:GITHUB_REF_NAME -eq 'store-webrtc-codec-review-preview'){'reduced'}else{throw 'Use exact separately authorized review branch'}
+          python tools/webrtc_review/prepare_windows_build.py 'C:\cdw-build' $mode
+          if($LASTEXITCODE){throw 'Review patch failed'}
+          git -C 'C:\cdw-build' diff -- scripts/build.py | Set-Content review-output/build-review.patch
+          if($LASTEXITCODE){throw 'Could not record exact patch'}
+      - name: Pinned DEPS sync, GN codec gate, target notices, then compile only if clean
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $disk=Get-PSDrive -Name C
+          if($disk.Free -le 60GB){throw 'Insufficient disk after prerequisite checkout; stop.'}
+          Push-Location 'C:\cdw-build'
+          try {
+            python scripts/build.py build libwebrtc_win_x64 `
+              --libwebrtc-dir 'C:\cdw-build\libwebrtc' --work-dir 'C:\cdw' `
+              --sync-for libwebrtc_win_x64 --commit 45da21b2e48019b9b7c4ef158e73aad7cfb7793e `
+              --no-history --keep-out --jobs 4
+            if($LASTEXITCODE){
+              if($env:GITHUB_REF_NAME -ne 'store-webrtc-original-notice-review'){throw 'Reduced review build stopped; inspect uploaded evidence. No release.'}
+              $marker='C:\cdw\_package\review\target-report-complete.json'
+              $license='C:\cdw\_package\review\LICENSE.md'
+              if(!(Test-Path -LiteralPath $marker) -or !(Test-Path -LiteralPath $license) -or (Get-Item -LiteralPath $license).Length -lt 1000){throw 'Exact original Windows target notice generation blocked'}
+              $m=Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+              if($m.mode -ne 'original' -or $m.noticeGenerated -ne $true -or $m.exactTarget -ne '//libwebrtc:libwebrtc'){throw 'Original target report marker invalid'}
+              Write-Host 'Exact original Windows target source report completed; intentional no compiler invocation; rights review pending.'
+            }else{if($env:GITHUB_REF_NAME -eq 'store-webrtc-original-notice-review'){throw 'Original notice-only run must never compile'}}
+          }finally{Pop-Location}
+      - name: Inspect candidate ABI/architecture/imports without executing DLL
+        if: github.ref_name == 'store-webrtc-codec-review-preview'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip='C:\cdw\_package\libwebrtc-win-x64-release.zip'
+          $report='C:\cdw\_package\review'
+          if(!(Test-Path $zip) -or !(Test-Path "$report\LICENSE.md")){throw 'No verified package/license report'}
+          $gate=Get-Content "$report\codec-gate.json" -Raw | ConvertFrom-Json
+          if(!$gate.passed -or $gate.evidence.Count -ne 0){throw 'Codec gate not clean'}
+          Expand-Archive -LiteralPath $zip -DestinationPath 'C:\cdw\verify'
+          $dll='C:\cdw\verify\libwebrtc-x64-release\lib\libwebrtc.dll'
+          $imp='C:\cdw\verify\libwebrtc-x64-release\lib\libwebrtc.dll.lib'
+          if(!(Test-Path $dll) -or !(Test-Path $imp)){throw 'Missing expected wrapper payload'}
+          $fs=[IO.File]::OpenRead($dll);$br=[IO.BinaryReader]::new($fs)
+          try {
+            if($br.ReadUInt16() -ne 0x5a4d){throw 'Missing MZ'}
+            $fs.Position=0x3c;$fs.Position=$br.ReadInt32()
+            if($br.ReadUInt32() -ne 0x4550 -or $br.ReadUInt16() -ne 0x8664){throw 'Wrong PE architecture'}
+          }finally{$br.Dispose();$fs.Dispose()}
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          if($LASTEXITCODE -or !$vs){throw 'VS toolchain missing'}
+          $dump=(Get-ChildItem -Path "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          if(!$dump){throw 'dumpbin unavailable'}
+          & $dump /NOLOGO /EXPORTS $dll | Set-Content "$report\abi-exports.txt"
+          if($LASTEXITCODE){throw 'Export inspection failed'}
+          & $dump /NOLOGO /IMPORTS $dll | Set-Content "$report\abi-imports.txt"
+          if($LASTEXITCODE){throw 'Import inspection failed'}
+          if(Select-String -LiteralPath "$report\abi-imports.txt" -Pattern 'ffmpeg|avcodec|openh264|h265|hevc' -Quiet){throw 'Unexpected codec import'}
+          # Compare against the exact upstream Windows x64 binary already used
+          # by CassetteDrop. Never trust version labels alone.
+          $original='C:\cdw\original-sdk.zip'
+          curl.exe --fail --location --retry 1 --output $original 'https://github.com/webrtc-sdk/webrtc-build/releases/download/m150.7871.10/libwebrtc-win-x64-release.zip'
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 $original).Hash.ToLowerInvariant() -ne '07bbc368878aa79b4e1dc30f94f6184f34ce6d9b7bec48452b0850221be98120'){throw 'Original SDK ZIP hash mismatch'}
+          Expand-Archive -LiteralPath $original -DestinationPath 'C:\cdw\verify-original'
+          $originalDll='C:\cdw\verify-original\libwebrtc-x64-release\lib\libwebrtc.dll'
+          if((Get-FileHash -Algorithm SHA256 $originalDll).Hash.ToLowerInvariant() -ne 'b15dfc7e897a6fb26b38774fd916d0247d39dbd97cfc7006fb1af89221252619'){throw 'Original SDK DLL hash mismatch'}
+          & $dump /NOLOGO /EXPORTS $originalDll | Set-Content "$report\upstream-abi-exports.txt"
+          if($LASTEXITCODE -ne 0){throw 'Original export inspection failed'}
+          function Read-Exports([string]$path){
+            @(Get-Content -LiteralPath $path | ForEach-Object{
+              if($_ -match '^\s*(\d+)\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)'){"$($Matches[1]) $($Matches[2])"}
+            }|Sort-Object -Unique)
+          }
+          $before=@(Read-Exports "$report\upstream-abi-exports.txt")
+          $after=@(Read-Exports "$report\abi-exports.txt")
+          if(!$before.Count -or !$after.Count){throw 'Export parse returned no actual symbols'}
+          $diff=@(Compare-Object $before $after)
+          @{upstreamExports=$before.Count;candidateExports=$after.Count;differences=$diff} | ConvertTo-Json -Depth 4 | Set-Content "$report\abi-comparison.json"
+          if($diff.Count){throw 'Windows wrapper exported names/ordinals differ; no candidate integration'}
+          Get-FileHash -Algorithm SHA256 $dll,$imp,$zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content "$report\binary-checksums.txt"
+          Get-Content "$report\binary-checksums.txt"
+          'Candidate library only; not tested in CassetteDrop. No publication or automatic replacement.' | Set-Content "$report\NOT-A-RELEASE.txt"
+      - name: Upload diagnostics and exact target notice evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codec-reduction-diagnostics
+          path: |
+            review-output/**
+            C:\cdw\_package\review/**
+          if-no-files-found: warn
+          retention-days: 3

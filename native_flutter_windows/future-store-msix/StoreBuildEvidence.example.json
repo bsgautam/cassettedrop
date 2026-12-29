@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "channel": "microsoft-store",
+  "architecture": "x64",
+  "sourceCommit": "<reviewed-store-source-commit>",
+  "storeBuildFlag": "CASSETTEDROP_STORE_BUILD=true",
+  "storeUpdaterDisabled": false,
+  "nativeGatePassed": false,
+  "storeVariantRuntimePassed": false,
+  "noticeAuditPassed": false,
+  "appLocalCrtRedistributableReviewed": false,
+  "validatedWindowsVersion": "<actual-tested-os-version>",
+  "packageVersion": "<approved-store-version>",
+  "files": [
+    {
+      "path": "CassetteDrop.exe",
+      "size": 0,
+      "sha256": "<verified-sha256>"
+    }
+  ]
+}
