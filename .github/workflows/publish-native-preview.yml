@@ -1,0 +1,42 @@
+name: Publish verified native preview packages
+on:
+  push:
+    branches: [flutter-native-preview]
+    paths:
+      - '.github/workflows/publish-native-preview.yml'
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: bsgautam/cassettedrop
+    steps:
+      - name: Download only verified Android and Windows CI artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release/android release/windows
+          gh run download 52516652397 --repo "$GH_REPO" --name CassetteDrop-Flutter-Android-arm64 --dir release/android
+          gh run download 52516362753 --repo "$GH_REPO" --name CassetteDrop-native-windows-x64 --dir release/windows
+          echo "40f11c2b80f9e48f69ec22a3c04c3e352382ea9a16c850e3cc83e6da485d6459  release/android/CassetteDrop-Flutter-Android-arm64.apk" | sha256sum -c -
+          echo "8673573828e13fc278aae2e8f3f34263391defc70d4efcc95d95e210dc96efe4  release/windows/CassetteDrop-Native-Windows-x64-Setup.zip" | sha256sum -c -
+          echo "01369cc9c3ae06f272d240821f074637dc33c50d667670bb92b1b9afbc7af539  release/windows/CassetteDrop-Native-Setup.exe" | sha256sum -c -
+          unzip -t release/android/CassetteDrop-Flutter-Android-arm64.apk >/dev/null
+          unzip -t release/windows/CassetteDrop-Native-Windows-x64-Setup.zip >/dev/null
+      - name: Publish explicit native preview tag and assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=native-preview-v0.1.0
+          gh release create "$tag" --repo "$GH_REPO" --target e7c08e404612da265d1278488131e856c4a3404a --prerelease --title "CassetteDrop native Flutter preview 0.1.0" --notes "Native Flutter builds for Windows x64 and Android ARM64 (Android 8+), no browser wrapper. Windows setup is unsigned; Android APK is test-signed and may require reinstall for updates. Flutter protocol/widget checks and Windows installer smoke passed. Physical native peer transfer testing is still pending. Manual two-way QR/copy-paste pairing. Same-network direct transfer; remote connection is not guaranteed. Test only non-sensitive files initially." \
+            release/android/CassetteDrop-Flutter-Android-arm64.apk \
+            release/android/checksums.txt \
+            release/windows/CassetteDrop-Native-Windows-x64-Setup.zip \
+            release/windows/CassetteDrop-Native-Setup.exe \
+            release/windows/CassetteDrop-Native-Windows-x64-portable.zip \
+            release/windows/checksums-windows.txt
+          gh release view "$tag" --repo "$GH_REPO" --json url,assets,isPrerelease
