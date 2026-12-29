@@ -56,7 +56,7 @@ jobs:
             if($null -eq $material){throw 'Material Icons unavailable'}
             $env:CASSETTE_THEME_ICON_FONT=$material.FullName
             $env:CASSETTE_STORE_REVIEW='true'
-            flutter test --update-goldens test/store_review_test.dart
+            flutter test --dart-define=CASSETTEDROP_STORE_BUILD=true --update-goldens test/store_review_test.dart
             if($LASTEXITCODE -ne 0){throw 'Actual widget review failed'}
           }finally{Pop-Location}
       - name: Verify screens, derive exact brand tile and record checksums

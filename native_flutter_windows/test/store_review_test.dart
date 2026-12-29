@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import '../lib/appearance.dart';
 import '../lib/main.dart';
+import '../lib/store_build.dart';
 
 // Use installed runner fonts only for review captures. Flutter widget tests
 // otherwise substitute Ahem blocks. No fonts enter app assets or artifacts.
@@ -21,6 +22,7 @@ Future<void> loadReviewFont(String family,String variable) async {
 void main(){
   final enabled=Platform.environment['CASSETTE_STORE_REVIEW']=='true';
   testWidgets('Microsoft Store actual Windows Home review',(tester)async{
+    expect(cassetteDropStoreBuild,isTrue,reason:'The Store listing must use actual Store distribution UI');
     await tester.runAsync(()async{
       await loadReviewFont('CassetteReview','CASSETTE_THEME_TEXT_FONT');
       await loadReviewFont('MaterialIcons','CASSETTE_THEME_ICON_FONT');
@@ -39,7 +41,7 @@ void main(){
     final scenes=<({String name,ThemeMode mode,Color color,String tab})>[
       (name:'01-share',mode:ThemeMode.dark,color:cassetteDefaultAccent,tab:'Share'),
       (name:'02-custom-theme',mode:ThemeMode.dark,color:const Color(0xff8d47ff),tab:'Share'),
-      (name:'03-settings',mode:ThemeMode.light,color:cassetteDefaultAccent,tab:'Settings'),
+      (name:'03-history',mode:ThemeMode.light,color:cassetteDefaultAccent,tab:'History'),
       (name:'04-credits',mode:ThemeMode.dark,color:cassetteDefaultAccent,tab:'Credits'),
     ];
     for(final scene in scenes){
@@ -53,9 +55,19 @@ void main(){
         home:const RepaintBoundary(key:boundary,child:Home(desktopPreview:true)),
       )));
       await tester.pump(const Duration(milliseconds:300));await tester.pump();
+      // Await real asset decoding before capturing the first frame.
+      final homeContext=tester.element(find.byType(Home));
+      await tester.runAsync(()async{
+        await precacheImage(const AssetImage('assets/cassette-logo.png'),homeContext);
+      });
+      await tester.pumpAndSettle();
       expect(find.text('CassetteDrop'),findsWidgets);
       if(scene.tab!='Share'){
         await tester.tap(find.text(scene.tab).first);await tester.pump(const Duration(milliseconds:300));
+      }
+      if(scene.tab=='Credits'){
+        expect(find.textContaining('Microsoft Store manages updates'),findsOneWidget);
+        expect(find.textContaining('Windows checks official HTTPS release metadata'),findsNothing);
       }
       expect(tester.takeException(),isNull);
       await expectLater(find.byKey(boundary),matchesGoldenFile('goldens/store-${scene.name}.png'));

@@ -6,7 +6,7 @@ root=Path(os.environ['RUNNER_TEMP'])
 source=root/'store-review-fixture'/'test'/'goldens'
 out=root/'store-listing-assets'
 out.mkdir(exist_ok=False)
-names=['01-share','02-custom-theme','03-settings','04-credits']
+names=['01-share','02-custom-theme','03-history','04-credits']
 for name in names:
     p=source/f'store-{name}.png'
     with Image.open(p) as im:
@@ -23,7 +23,7 @@ with Image.open(logo) as original:
     image.resize((300,300),Image.Resampling.LANCZOS).save(out/'CassetteDrop-Store-300.png')
 with Image.open(out/'CassetteDrop-Store-300.png') as im:
     assert im.size==(300,300) and im.mode=='RGBA' and im.getchannel('A').getextrema()[0]==0
-(out/'README.txt').write_text('Store listing preparation. Screenshots are actual Flutter widget renders of accepted Windows v0.1.9, disconnected UI, 1440x900; no fabricated peers, no marketing overlay, updater hidden via existing preview control. Native Store certification and packaging not done. Tile derived from exact original dist/icon-512.png (SHA256 '+ hashlib.sha256(logo.read_bytes()).hexdigest()+').\n')
+(out/'README.txt').write_text('Store listing preparation. Screenshots are actual Flutter widget renders of Windows v0.1.9 Store distribution source 6af572b8d60aba851882148e051cbd4689ebb1ac with Store build flag enabled and verified, disconnected UI, 1440x900. No fabricated peers, marketing overlay, or standalone installer updater. Native Store certification/submission not done. Tile derived from exact original dist/icon-512.png (SHA256 '+ hashlib.sha256(logo.read_bytes()).hexdigest()+').\n')
 files=sorted(out.glob('*.png'))
 assert len(files)==5
 (out/'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n' for p in files))

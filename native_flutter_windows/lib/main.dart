@@ -16,6 +16,7 @@ import 'mini_pill.dart';
 import 'cassette_deck.dart';
 export 'cassette_deck.dart';
 import 'update_banner.dart';
+import 'store_build.dart';
 
 const teal=Color(0xff9cefe4),dark=Color(0xff0a1524),surface=Color(0xff122539),border=Color(0xff29475e);
 void main(){WidgetsFlutterBinding.ensureInitialized();runApp(const CassetteDropApp());}
@@ -72,7 +73,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver,SingleTickerPro
     WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_miniEnabled&&controller.transfer?.id==id&&controller.transfer?.payloadMoving==true&&!_mini.active)unawaited(_enterMini());});
   }
   final _updateBannerKey=GlobalKey();
-  Widget _updateBanner()=>widget.desktopPreview==null&&Platform.isWindows?UpdateBanner(key:_updateBannerKey,installedVersion:'0.1.9',busy:_mini.active||controller.pairing||controller.transfer!=null||controller.pending!=null||_quickStarting||(controller.rememberedPairing&&!controller.connected)):const SizedBox.shrink();
+  Widget _updateBanner()=>!cassetteDropStoreBuild&&widget.desktopPreview==null&&Platform.isWindows?UpdateBanner(key:_updateBannerKey,installedVersion:'0.1.9',busy:_mini.active||controller.pairing||controller.transfer!=null||controller.pending!=null||_quickStarting||(controller.rememberedPairing&&!controller.connected)):const SizedBox.shrink();
   bool _quickStarting=false;
   int _quickAttempt=0;
   String? _quickFailure;
@@ -366,7 +367,7 @@ SOFTWARE.
       const SizedBox(height:8),
       const Text('Your device name, appearance settings and local folder selection and transfer history (file names, size, peer name, direction, time, result and save location) stay on the device. Optional remembered-device credentials are stored in encrypted OS-backed storage. You control future automatic receiving and can Forget device or clear History in the app.'),
       const SizedBox(height:8),
-      const Text('You choose files through the OS file picker. Received files are saved only after integrity checks. Windows checks official HTTPS release metadata when the updater is active; downloading an installer requires your click.'),
+      const Text(cassetteDropStoreBuild?'You choose files through the OS file picker. Received files are saved only after integrity checks. Microsoft Store manages updates for this distribution; CassetteDrop does not check or download standalone installers.':'You choose files through the OS file picker. Received files are saved only after integrity checks. Windows checks official HTTPS release metadata when the updater is active; downloading an installer requires your click.'),
       _creditLink('CassetteDrop privacy notice (website)','https://cassettedrop.vercel.app/privacy/'),
     ])),
     panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.9',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:Text('Third-party notices'))])),
