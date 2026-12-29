@@ -1,11 +1,12 @@
 import 'dart:io';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'pair_qr.dart';
 import 'transfer.dart';
 
 const teal=Color(0xff9cefe4),dark=Color(0xff0a1524),surface=Color(0xff122539),border=Color(0xff29475e);
@@ -50,12 +51,31 @@ class _HomeState extends State<Home>{
   }
   Future<void> _showQR(PairCode code)async{
     final compact=code.compactLink;
-    await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(code.type=='offer'?'Invite • step 1/2':'Answer • step 2/2'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-      Text(code.type=='offer'?'Scan on the other device, generate an answer, and scan it back here.':'Scan on the inviting device to connect.'),
-      const SizedBox(height:14),
-      if(compact.length<=2953)AspectRatio(aspectRatio:1,child:QrImageView(data:compact,version:QrVersions.auto,errorCorrectionLevel:QrErrorCorrectLevel.L,backgroundColor:Colors.white,errorStateBuilder:(_,__)=>const Center(child:Text('QR too large; copy the link.'))))else const Text('This invite is too large for a QR. Copy and paste the link.'),
-      const SizedBox(height:12),const Text('Keep pairing links private.',style:TextStyle(color:teal)),
-    ])),actions:[TextButton(onPressed:()async{await Clipboard.setData(ClipboardData(text:code.link));if(ctx.mounted)Navigator.pop(ctx);if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Private link copied')));},child:const Text('Copy link')),FilledButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
+    PairQrMatrix? matrix;
+    if(compact.length<=2953){try{matrix=PairQrMatrix(compact);}catch(_){}}
+    final qr=matrix;
+    await showDialog<void>(context:context,builder:(ctx){
+      final size=MediaQuery.sizeOf(ctx);
+      final side=math.max(0.0,math.min(680.0,math.min(size.width-52,size.height-198)));
+      return Dialog(insetPadding:const EdgeInsets.all(12),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:720),child:SingleChildScrollView(child:Padding(padding:const EdgeInsets.all(14),child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Text(code.type=='offer'?'Invite • step 1/2':'Answer • step 2/2',style:Theme.of(ctx).textTheme.titleLarge),
+        const SizedBox(height:6),
+        Text(code.type=='offer'?'Scan on your other device. Return the answer to finish pairing.':'Scan or paste this answer on the inviting device.',textAlign:TextAlign.center),
+        const SizedBox(height:10),
+        if(qr!=null&&side>=qr.paddedCount*2)...[
+          SizedBox(width:side,height:side,child:PairQrView(matrix:qr)),
+          const SizedBox(height:6),
+          Text('QR v${qr.version} • ${qr.moduleCount} × ${qr.moduleCount} modules',style:const TextStyle(fontSize:12,color:Colors.white60)),
+        ]else const Padding(padding:EdgeInsets.all(12),child:Text('Pairing code is too dense to display clearly here. Copy the private link instead.')),
+        const SizedBox(height:6),
+        const Text('Keep the full white border visible. Hold the camera steady at a comfortable distance. Keep this link private.',textAlign:TextAlign.center,style:TextStyle(color:teal,fontSize:12)),
+        const SizedBox(height:8),
+        Wrap(alignment:WrapAlignment.center,spacing:12,children:[
+          OutlinedButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:code.link));if(ctx.mounted)Navigator.pop(ctx);if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Private link copied')));},icon:const Icon(Icons.copy),label:const Text('Copy link')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close')),
+        ]),
+      ])))));
+    });
   }
   Future<void> _toggleTrust(bool enabled)async{
     if(!enabled){controller.trustForSession(false);return;}
@@ -144,10 +164,38 @@ class _HomeState extends State<Home>{
 class ScanPage extends StatefulWidget{const ScanPage({super.key});@override State<ScanPage> createState()=>_ScanPageState();}
 class _ScanPageState extends State<ScanPage>{
   bool detected=false;
-  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Scan private QR')),body:Column(children:[
-    Expanded(child:MobileScanner(onDetect:(capture){if(detected)return;for(final b in capture.barcodes){final raw=b.rawValue;if(raw!=null){try{PairCode.parse(raw);}catch(_){continue;}detected=true;if(mounted)Navigator.of(context).pop(raw);break;}}},errorBuilder:(_,e)=>const Center(child:Padding(padding:EdgeInsets.all(20),child:Text('Camera unavailable or permission denied. Go back and paste the pairing link.'))))),
-    const Padding(padding:EdgeInsets.all(18),child:Text('Point the camera at a CassetteDrop invite or answer QR. Codes are decoded locally.')),
-  ]));
+  String feedback='Hold steady. Keep all four corners and the white border in view. Move closer if the code looks small.';
+  late final MobileScannerController camera=MobileScannerController(
+    cameraResolution:const Size(1920,1080),
+    facing:CameraFacing.back,
+    formats:const [BarcodeFormat.qrCode],
+    detectionSpeed:DetectionSpeed.normal,
+    autoZoom:true,
+  );
+  String? _validated(Barcode barcode){
+    final candidates=<String>[if(barcode.rawValue!=null)barcode.rawValue!];
+    // Some QR readers return bytes instead of text. Never trust unvalidated content.
+    final decoded=barcode.rawDecodedBytes;
+    final bytes=decoded is DecodedBarcodeBytes?decoded.bytes:decoded is DecodedVisionBarcodeBytes?decoded.bytes:null;
+    if(bytes!=null){try{candidates.add(utf8.decode(bytes));}catch(_){}}
+    for(final candidate in candidates){try{PairCode.parse(candidate);return candidate;}catch(_){}}
+    return null;
+  }
+  void _found(BarcodeCapture capture){
+    if(detected||!mounted||capture.barcodes.isEmpty)return;
+    for(final barcode in capture.barcodes){
+      final raw=_validated(barcode);
+      if(raw!=null){detected=true;Navigator.of(context).pop(raw);return;}
+    }
+    const msg='QR detected but it is not a valid CassetteDrop pairing link. Try the invite again, or paste the copied link.';
+    if(feedback!=msg)setState(()=>feedback=msg);
+  }
+  @override void dispose(){camera.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Scan private QR')),body:SafeArea(child:Column(children:[
+    Expanded(child:MobileScanner(controller:camera,fit:BoxFit.contain,tapToFocus:true,onDetect:_found,onDetectError:(_,__) {if(mounted&&!detected)setState(()=>feedback='Camera scanner could not decode the frame. Tap to focus, try again or paste the pairing link.');},errorBuilder:(_,e)=>const Center(child:Padding(padding:EdgeInsets.all(20),child:Text('Camera unavailable or permission denied. Return and paste the private pairing link.'))))),
+    Padding(padding:const EdgeInsets.all(16),child:Text(feedback,textAlign:TextAlign.center)),
+    Padding(padding:const EdgeInsets.only(bottom:12),child:OutlinedButton.icon(onPressed:()=>Navigator.of(context).pop(),icon:const Icon(Icons.paste),label:const Text('Back to paste link'))),
+  ])));
 }
 /// Only the cassette paint surface ticks. Layout and peer controls never
 /// rebuild on the animation frame. Reduced-motion preference stops the ticker.
