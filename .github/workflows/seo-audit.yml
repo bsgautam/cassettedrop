@@ -37,6 +37,11 @@ jobs:
               "$LH" "$url" --only-categories=seo,performance,accessibility,best-practices --output=json --output-path="seo-reports/$target-$mode.json" --chrome-flags="--headless" --quiet "${args[@]}"
             done
           done
+          for mode in mobile desktop; do
+            args=()
+            if [[ "$mode" == desktop ]]; then args+=(--preset=desktop); fi
+            "$LH" http://127.0.0.1:8765/privacy/ --only-categories=seo,accessibility --output=json --output-path="seo-reports/privacy-$mode.json" --chrome-flags="--headless" --quiet "${args[@]}"
+          done
           node <<'SCREEN'
           const path = require('path');
           const {createRequire} = require('module');
@@ -55,6 +60,17 @@ jobs:
                 const screenshot=await page.screenshot({fullPage:true,type:'jpeg',quality:65});
                 const data='data:image/jpeg;base64,'+Buffer.from(screenshot).toString('base64');
                 for(let offset=0;offset<data.length;offset+=4000)console.log('SEO_RENDER '+name+' '+offset+' '+data.slice(offset,offset+4000));
+                await page.goto('http://127.0.0.1:8765/privacy/',{waitUntil:'networkidle0'});
+                const policy=await page.evaluate(()=>({viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,title:document.title,h1:document.querySelector('h1')?.innerText,sections:document.querySelectorAll('.privacy-panel').length,canonical:document.querySelector('link[rel=canonical]')?.href,footer:!!document.querySelector('footer a[href="/LICENSE.txt"]')}));
+                console.log('PRIVACY_GEOMETRY '+name+' '+JSON.stringify(policy));
+                if(policy.documentWidth>policy.viewport||policy.h1!=='Privacy policy'||policy.sections!==6||policy.canonical!=='https://cassettedrop.vercel.app/privacy/'||!policy.footer)throw new Error('Privacy layout/metadata regression '+name);
+                const privacyShot=await page.screenshot({type:'jpeg',quality:70});
+                const privacyData='data:image/jpeg;base64,'+Buffer.from(privacyShot).toString('base64');
+                for(let offset=0;offset<privacyData.length;offset+=4000)console.log('PRIVACY_RENDER '+name+' '+offset+' '+privacyData.slice(offset,offset+4000));
+                await page.goto('http://127.0.0.1:8765/app/',{waitUntil:'networkidle0'});
+                const footer=await page.evaluate(()=>({href:document.querySelector('footer a[href="/privacy/"]')?.getAttribute('href'),target:document.querySelector('footer a[href="/privacy/"]')?.target,noindex:document.querySelector('meta[name=robots]')?.content}));
+                console.log('PRIVACY_APP_FOOTER '+name+' '+JSON.stringify(footer));
+                if(footer.href!=='/privacy/'||footer.target!=='_blank'||!footer.noindex?.includes('noindex'))throw new Error('App privacy link regression');
                 await page.close();
               }
             } finally {await browser.close();}
