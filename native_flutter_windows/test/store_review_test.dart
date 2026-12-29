@@ -19,7 +19,7 @@ Future<void> loadReviewFont(String family,String variable) async {
   await loader.load();
 }
 void main(){
-  const enabled=bool.fromEnvironment('CASSETTE_THEME_REVIEW');
+  final enabled=Platform.environment['CASSETTE_STORE_REVIEW']=='true';
   testWidgets('Microsoft Store actual Windows Home review',(tester)async{
     await tester.runAsync(()async{
       await loadReviewFont('CassetteReview','CASSETTE_THEME_TEXT_FONT');
