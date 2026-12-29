@@ -45,6 +45,12 @@ jobs:
             const seoAudits = r.categories.seo.auditRefs.filter(a => a.weight > 0).map(a => ({id:a.id,score:r.audits[a.id].score,title:r.audits[a.id].title,details:r.audits[a.id].displayValue}));
             console.log(JSON.stringify({name,requestedUrl:r.requestedUrl,finalUrl:r.finalDisplayedUrl,lighthouseVersion:r.lighthouseVersion,categories,seoAudits,runtimeError:r.runtimeError || null}));
             if(r.runtimeError || categories.seo === null) throw new Error('Audit failed: ' + name);
+            if(name.startsWith('candidate-')) {
+              const shot = r.audits['full-page-screenshot']?.details?.screenshot?.data || r.audits['final-screenshot']?.details?.data;
+              if(shot && shot.startsWith('data:image/')) {
+                for (let offset = 0; offset < shot.length; offset += 4000) console.log('SEO_SCREENSHOT ' + name + ' ' + offset + ' ' + shot.slice(offset, offset + 4000));
+              }
+            }
           }
           JS
       - name: Preserve actual Lighthouse reports
