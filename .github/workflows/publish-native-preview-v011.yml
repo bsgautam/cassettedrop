@@ -1,0 +1,57 @@
+name: Publish verified native preview 0.1.1
+on:
+  push:
+    branches: [flutter-native-preview]
+    paths: ['.github/workflows/publish-native-preview-v011.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: bsgautam/cassettedrop
+    steps:
+      - name: Verify both exact successful native build runs and artifact bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh run view 52521318305 --repo "$GH_REPO" --json conclusion --jq .conclusion)" = success
+          test "$(gh run view 52522258954 --repo "$GH_REPO" --json conclusion --jq .conclusion)" = success
+          mkdir -p release/android release/windows
+          gh run download 52521318305 --repo "$GH_REPO" --name CassetteDrop-Flutter-Android-arm64 --dir release/android
+          gh run download 52522258954 --repo "$GH_REPO" --name CassetteDrop-native-windows-x64 --dir release/windows
+          (cd release/android && sha256sum -c checksums.txt && cat checksums.txt && grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' signature.txt)
+          (cd release/windows && sed -i 's/\r$//' checksums-windows.txt && sha256sum -c checksums-windows.txt && cat checksums-windows.txt)
+          unzip -t release/android/CassetteDrop-Flutter-Android-arm64.apk >/dev/null
+          unzip -t release/windows/CassetteDrop-Native-Windows-x64-Setup.zip >/dev/null
+          unzip -l release/android/CassetteDrop-Flutter-Android-arm64.apk | grep -F 'lib/arm64-v8a/libflutter.so'
+          unzip -l release/android/CassetteDrop-Flutter-Android-arm64.apk | grep -F 'lib/arm64-v8a/libjingle_peerconnection_so.so'
+          unzip -l release/windows/CassetteDrop-Native-Windows-x64-Setup.zip | grep -F 'CassetteDrop-Native-Setup.exe'
+      - name: Publish verified native preview package release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=native-preview-v0.1.1
+          gh release create "$tag" --repo "$GH_REPO" --target 4ebf44a4624a4f1ec99d0369bf3214fe05e3fa9e --prerelease --title "CassetteDrop native Flutter preview 0.1.1" --notes "Native Windows x64 and Android ARM64 Flutter apps. This preview adds a short one-scan Windows-to-Android LAN invite with explicit consent, authenticated encrypted signaling, 120-second expiry, and a manual QR/copy-paste fallback. Same private /24 Wi-Fi required; Windows private-network firewall permission may be needed. Original cassette logo, fixed Windows geometry at 100% DPI with accessibility clamp, optional desktop shortcut. No cloud or file relay. Local socket security tests and automated app checks passed; actual physical native device QR and file transfer still require confirmation. Android test-signed preview may need uninstall/reinstall because the prior CI signing key is not retained; save app-private files first. Windows installer is unsigned." \
+            release/android/CassetteDrop-Flutter-Android-arm64.apk \
+            release/android/checksums.txt \
+            release/windows/CassetteDrop-Native-Windows-x64-Setup.zip \
+            release/windows/CassetteDrop-Native-Setup.exe \
+            release/windows/CassetteDrop-Native-Windows-x64-portable.zip \
+            release/windows/checksums-windows.txt
+          gh release view "$tag" --repo "$GH_REPO" --json url,assets,isPrerelease
+      - name: Verify unauthenticated public full downloads match build bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.1
+          mkdir -p public/android public/windows
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error "$base/CassetteDrop-Flutter-Android-arm64.apk" -o public/android/CassetteDrop-Flutter-Android-arm64.apk
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error "$base/CassetteDrop-Native-Windows-x64-Setup.zip" -o public/windows/CassetteDrop-Native-Windows-x64-Setup.zip
+          cmp release/android/CassetteDrop-Flutter-Android-arm64.apk public/android/CassetteDrop-Flutter-Android-arm64.apk
+          cmp release/windows/CassetteDrop-Native-Windows-x64-Setup.zip public/windows/CassetteDrop-Native-Windows-x64-Setup.zip
+          sha256sum public/android/CassetteDrop-Flutter-Android-arm64.apk public/windows/CassetteDrop-Native-Windows-x64-Setup.zip
+          echo "PASS public full downloads identical to verified CI artifacts"
