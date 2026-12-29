@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "URL=https://cassettedrop.bsgautam.chatgpt.site"
+set "URL=https://cassettedrop.vercel.app"
 set "EDGE=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
 set "CHROME=%ProgramFiles%\Google\Chrome\Application\chrome.exe"
 if exist "%EDGE%" (

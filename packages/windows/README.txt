@@ -19,4 +19,4 @@ large files. Browser/system notification permissions and file handling
 limits apply. Speed depends on network and hardware.
 
 Source is plain text and can be inspected before running.
-Website: https://cassettedrop.bsgautam.chatgpt.site
+Website: https://cassettedrop.vercel.app

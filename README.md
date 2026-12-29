@@ -1,10 +1,56 @@
+<div align="center">
+
+<img src="dist/icon-192.png" width="112" alt="CassetteDrop logo" />
+
 # CassetteDrop
 
-**Files move. Barriers don't.** CassetteDrop is a privacy-first beta for direct file transfers between browsers, with an original cassette-inspired interface with animated tape spools.
+### Files move. Barriers don’t.
+
+**Free, open-source, privacy-first file transfer across Windows, Android and iOS.**
+
+[![Live app](https://img.shields.io/badge/OPEN%20CASSETTEDROP-0B1525?style=for-the-badge&logo=vercel&logoColor=9cefe4)](https://cassettedrop.vercel.app/)
+[![MIT License](https://img.shields.io/badge/LICENSE-MIT-9cefe4?style=for-the-badge)](LICENSE)
+[![Version](https://img.shields.io/badge/BETA-0.1.1-f2cd87?style=for-the-badge)](https://cassettedrop.vercel.app/)
+
+</div>
+
+## Screenshots
+
+Actual CassetteDrop responsive web app, desktop and mobile views.
+
+<img src="docs/cassettedrop-desktop.jpg" width="100%" alt="CassetteDrop desktop interface: cassette hero, transfer desk, platform downloads" />
+
+<details>
+<summary>Mobile view</summary>
+<br>
+<img src="docs/cassettedrop-mobile.jpg" width="330" alt="CassetteDrop mobile interface" />
+</details>
+
+## Built with
+
+![HTML5](https://img.shields.io/badge/HTML5-E34F26?style=flat-square&logo=html5&logoColor=white)
+![CSS3](https://img.shields.io/badge/CSS3-1572B6?style=flat-square&logo=css3&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
+![WebRTC](https://img.shields.io/badge/WebRTC-333333?style=flat-square&logo=webrtc&logoColor=white)
+![Web Crypto](https://img.shields.io/badge/Web_Crypto-SHA--256-2f8f84?style=flat-square)
+![PWA](https://img.shields.io/badge/PWA-5A0FC8?style=flat-square&logo=pwa&logoColor=white)
+![Vercel](https://img.shields.io/badge/Vercel-000000?style=flat-square&logo=vercel&logoColor=white)
+![NSIS](https://img.shields.io/badge/NSIS-Windows%20installer-0078D4?style=flat-square&logo=windows&logoColor=white)
+![Android](https://img.shields.io/badge/Android-Java%20companion-3DDC84?style=flat-square&logo=android&logoColor=black)
+
+## Download
+
+| Platform | Package |
+| :-- | :-- |
+| Windows | [Setup ZIP](https://cassettedrop.vercel.app/CassetteDrop-Windows-Setup.zip) — unsigned installer; browser app-mode launcher |
+| Android | [Companion test APK](https://cassettedrop.vercel.app/CassetteDrop-Android-companion.apk) — test-signed; opens the web app |
+| iOS & iPadOS | [Open in Safari](https://cassettedrop.vercel.app/) → Share → Add to Home Screen |
+| Every platform | [Open CassetteDrop](https://cassettedrop.vercel.app/) |
+| Package checksums | [SHA-256](https://cassettedrop.vercel.app/checksums.txt) |
 
 ## Start sharing
 
-Open https://cassettedrop.bsgautam.chatgpt.site/ on two devices. On one, create an invite and privately share the generated link with the other. On the other device, generate an answer and return it to the original inviting device. Compare the matching pairing fingerprint before sending. Choose a file; the receiver explicitly accepts or declines. Save the file and check the verification status.
+Open https://cassettedrop.vercel.app/ on two devices. On one, create an invite and privately share the generated link with the other. On the other device, generate an answer and return it to the original inviting device. Compare the matching pairing fingerprint before sending. Choose a file; the receiver explicitly accepts or declines. Save the file and check the verification status.
 
 The app does not upload your files to a file server. WebRTC's ordered, encrypted data channel handles transport. Pairing codes include temporary SDP/ICE information, so send them over a trusted channel, not publicly. Public STUN is used to attempt direct connectivity; no TURN relay, tracking, file storage, subscription or billing is configured. Same Wi-Fi is recommended. NAT/firewalls may prevent remote connections. Device names are user labels, not authenticated accounts.
 
@@ -20,7 +66,7 @@ The app does not upload your files to a file server. WebRTC's ordered, encrypted
 
 ## Technical architecture
 
-No server dependencies: static HTML/CSS/JS, installable browser PWA, WebRTC, Web Crypto, and optional File System Access API. 64 KiB chunks with a 1 MiB acknowledgement window and sender queue backpressure; ordered transfer and final integrity acknowledgment. No network relay. Motion honors reduced-motion settings.
+No server dependencies: static HTML/CSS/JS deployed on Vercel Hobby, installable browser PWA, WebRTC, Web Crypto, and optional File System Access API. 64 KiB chunks with a 1 MiB acknowledgement window and sender queue backpressure; ordered transfer and final integrity acknowledgment. No network relay. Motion honors reduced-motion settings.
 
 `dist/` is the web app; `packages/` contains browser launcher source. To run locally for development use `python3 -m http.server --directory dist 8771`; secure contexts (HTTPS or localhost) are required.
 
