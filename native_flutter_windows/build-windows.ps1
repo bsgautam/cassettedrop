@@ -34,7 +34,7 @@ function CheckPE([string]$Path,[int]$ExpectedMachine=0){
   }finally{$b.Dispose();$f.Dispose()}
 }
 RunFlutter --version
-& flutter doctor -v # Diagnostic; unrelated Android/Linux warnings do not block Windows build.
+# Flutter Windows compilation below validates the required Windows SDK; skip unrelated Android doctor checks.
 RunFlutter create --platforms=windows --org=com.cassettedrop --project-name=mobile --no-pub $ProjectDirectory
 # Remove only fresh generated sample files, never the source project.
 Remove-Item -LiteralPath (Join-Path $ProjectDirectory 'lib') -Recurse -Force
@@ -182,17 +182,6 @@ $frame=$frame.Replace("`r`n","`n")
 if(!$frame.Contains($showOld.Replace("`r`n","`n"))){throw 'Unexpected Win32 Show template'}
 $frame=$frame.Replace($showOld.Replace("`r`n","`n"),$showNew.Replace("`r`n","`n"))
 $frame=$frame.Replace('case WM_DESTROY:',"case WM_DESTROY:`n      RemovePropW(hwnd, L`"CassetteDropInitialVisibleSize`");")
-$dpiOld=@'
-    case WM_DPICHANGED: {
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-      return 0;
-    }
-'@
 $dpiNew=@'
     case WM_GETMINMAXINFO: {
       auto info = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -224,8 +213,9 @@ $dpiNew=@'
       return 0;
     }
 '@
-if(!$frame.Contains($dpiOld.Replace("`r`n","`n"))){throw 'Unexpected Win32 DPI handler template'}
-$frame=$frame.Replace($dpiOld.Replace("`r`n","`n"),$dpiNew.Replace("`r`n","`n"))
+$dpiPattern='(?s)    case WM_DPICHANGED:\s*\{.*?\n    \}\s*\n(?=    case WM_SIZE:)'
+if([regex]::Matches($frame,$dpiPattern).Count -ne 1){throw 'Unexpected Win32 DPI handler template'}
+$frame=[regex]::Replace($frame,$dpiPattern,$dpiNew.Replace("`r`n","`n") + "`n")
 [IO.File]::WriteAllText($win32,$frame,[Text.UTF8Encoding]::new($false))
 if($IconPath){
   Copy-Item -LiteralPath $IconPath -Destination (Join-Path $ProjectDirectory 'windows\runner\resources\app_icon.ico') -Force
