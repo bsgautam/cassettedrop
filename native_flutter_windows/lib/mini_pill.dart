@@ -116,7 +116,8 @@ class CassetteMiniPill extends StatelessWidget {
                       key: const Key('mini-transfer-progress'),
                       value: transfer.boundedFraction.clamp(0.0,.99).toDouble(),
                       semanticsLabel: direction + ' file progress',
-                      semanticsValue: transfer.percent.toString() + ' percent',
+                      // Native progress-bar semantics use a numeric 0–100 value.
+                      semanticsValue: transfer.percent.toString(),
                       minHeight: 3,
                     ),
                   ],
