@@ -18,14 +18,21 @@ class CassetteDropApp extends StatelessWidget{
 }
 class Home extends StatefulWidget{
   final bool? desktopPreview;
-  const Home({super.key,this.desktopPreview});
+  final TransferController? controllerOverride;
+  final Future<List<String>> Function()? lanAddressProvider;
+  const Home({super.key,this.desktopPreview,this.controllerOverride,this.lanAddressProvider});
   @override State<Home> createState()=>_HomeState();
 }
 class _HomeState extends State<Home>{
-  final controller=TransferController();final input=TextEditingController();final device=TextEditingController();
+  late final controller=widget.controllerOverride??TransferController();final input=TextEditingController();final device=TextEditingController();
   int tab=0;
+  bool manualExpanded=false,_quickStarting=false;
+  PairCode? _seenManualOutput;
+  int _quickAttempt=0;
+  String? _quickFailure;
+  bool get _windowsUi=>widget.desktopPreview??Platform.isWindows;
   @override void initState(){super.initState();controller.addListener(_changed);controller.initialize().then((_) {if(mounted)device.text=controller.localName;});}
-  void _changed(){if(mounted)setState((){});}
+  void _changed(){if(mounted)setState((){final output=controller.output;if(output!=null&&!identical(output,_seenManualOutput))manualExpanded=true;_seenManualOutput=output;});}
   @override void dispose(){controller.removeListener(_changed);controller.dispose();input.dispose();device.dispose();super.dispose();}
   Future<void> _run(Future<void> Function() work)async{try{await work();}catch(e){controller.error(e);if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}}
   Future<void> _import(String raw)async{
@@ -51,26 +58,46 @@ class _HomeState extends State<Home>{
       await controller.offerFile(File(path));
     });
   }
-  Future<String?> _selectLanAddress(List<String> ips,{required String title,required String message,required String action})async{
+  Future<String?> _selectLanAddress(List<String> ips,{required String title,required String message,required String action,Map<String,String> labels=const {}})async{
     if(!mounted)return null;
     return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(title),
-      content:ConstrainedBox(constraints:const BoxConstraints(maxWidth:460),child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      content:ConstrainedBox(constraints:const BoxConstraints(maxWidth:320),child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Text(message),const SizedBox(height:14),
-        for(final ip in ips)Padding(padding:const EdgeInsets.only(bottom:8),child:FilledButton(onPressed:()=>Navigator.pop(ctx,ip),child:Text('$action • $ip'))),
+        for(final ip in ips)Padding(padding:const EdgeInsets.only(bottom:8),child:FilledButton(onPressed:()=>Navigator.pop(ctx,ip),child:Text(labels[ip]?.isNotEmpty==true?'$action • $ip  (${labels[ip]})':'$action • $ip'))),
       ]))),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel'))],
     ));
   }
   Future<void> _createQuick()async{
-    await _run(()async{
-      final ips=await availableLanIpv4();
+    if(_quickStarting)return;
+    var attempt=_quickAttempt;
+    try{
+      final labels=widget.lanAddressProvider==null?await availableLanIpv4Labels():<String,String>{for(final ip in await widget.lanAddressProvider!())ip:''};
+      final ips=labels.keys.toList()..sort();
       if(ips.isEmpty)throw StateError('No private LAN IPv4 found. Join the same Wi-Fi or use manual pairing.');
-      final ip=await _selectLanAddress(ips,title:'Create quick pair',message:'Choose the Windows Wi-Fi/LAN address shared with your Android phone. No remote relay is used. The invitation expires automatically.',action:'Create');
+      final ip=await _selectLanAddress(ips,title:'Create quick pair',message:'Choose the Windows Wi-Fi/LAN address shared with your Android phone. The private invitation expires automatically.',action:'Create',labels:labels);
       if(ip==null||!mounted)return;
+      attempt=++_quickAttempt;
+      setState((){_quickStarting=true;_quickFailure=null;});
       await controller.createQuickInvite(ip);
-      if(mounted&&controller.quickToken!=null)await _showQuickQR();
-    });
+      if(!mounted||attempt!=_quickAttempt)return;
+      if(controller.quickToken==null)throw StateError(controller.detail.isNotEmpty?controller.detail:'Quick pair did not create a QR. Retry or use manual pairing.');
+      setState(()=>_quickStarting=false);
+      await _showQuickQR();
+    }catch(e){
+      if(!mounted||attempt!=_quickAttempt)return;
+      final message=e.toString().replaceFirst('Bad state: ','');
+      setState((){_quickStarting=false;_quickFailure=message;});
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));
+    }finally{
+      if(mounted&&attempt==_quickAttempt&&_quickStarting)setState(()=>_quickStarting=false);
+    }
+  }
+  Future<void> _cancelQuick()async{
+    ++_quickAttempt;
+    if(mounted)setState((){_quickStarting=false;_quickFailure=null;});
+    await _run(controller.reset);
   }
   Future<void> _importQuick(String raw)async{
     await _run(()async{
@@ -90,23 +117,24 @@ class _HomeState extends State<Home>{
     final matrix=PairQrMatrix(token);
     await showDialog<void>(context:context,builder:(ctx){
       final size=MediaQuery.sizeOf(ctx);
-      final side=math.max(0.0,math.min(440.0,math.min(size.width-52,size.height-220)));
-      return Dialog(insetPadding:const EdgeInsets.all(12),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:500),child:SingleChildScrollView(child:Padding(padding:const EdgeInsets.all(16),child:AnimatedBuilder(animation:controller,builder:(context,_){
+      final side=math.max(0.0,math.min(248.0,math.min(size.width-56,size.height-190)));
+      return Dialog(insetPadding:const EdgeInsets.all(12),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:352),child:SingleChildScrollView(child:Padding(padding:const EdgeInsets.all(16),child:AnimatedBuilder(animation:controller,builder:(context,_){
         final active=controller.quickToken==token&&DateTime.now().isBefore(expires);
         return Column(mainAxisSize:MainAxisSize.min,children:[
-          Text('Quick pair • Windows → Android',style:Theme.of(ctx).textTheme.titleLarge),
+          Text('Quick pair',style:Theme.of(ctx).textTheme.titleLarge),
           const SizedBox(height:6),
-          Text(active?'Scan this small QR in CassetteDrop on Android. Confirm when prompted.':'This invitation has been used, canceled or expired. Create a new one.',textAlign:TextAlign.center),
+          Text(active?'Scan in CassetteDrop on Android, then confirm.':'This invitation has been used, canceled or expired. Create a new one.',textAlign:TextAlign.center),
           const SizedBox(height:12),
           if(active&&side>matrix.paddedCount*2)...[
             SizedBox(width:side,height:side,child:PairQrView(matrix:matrix)),
             const SizedBox(height:8),Text('Expires at ${TimeOfDay.fromDateTime(expires.toLocal()).format(ctx)}',style:const TextStyle(color:teal)),
-            const Text('Same Wi-Fi only. Compare fingerprints after pairing.',textAlign:TextAlign.center),
+            const Text('Same Wi-Fi • compare fingerprints',textAlign:TextAlign.center,style:TextStyle(fontSize:12)),
           ],
           const SizedBox(height:12),
           Wrap(spacing:12,children:[
             if(active)OutlinedButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:token));if(ctx.mounted)Navigator.pop(ctx);if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Private quick-pair code copied')));},icon:const Icon(Icons.copy),label:const Text('Copy code')),
             FilledButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close')),
+            if(active)TextButton(onPressed:(){Navigator.pop(ctx);_cancelQuick();},child:const Text('Cancel invite')),
           ]),
         ]);
       })))));
@@ -145,13 +173,13 @@ class _HomeState extends State<Home>{
     final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Auto-save from this peer?'),content:Text('Only for the active paired session with '+controller.peer+'. Incoming files will be accepted automatically and saved in Downloads or app-private storage. You can turn this off or cancel a transfer at any time. Never enable it for unknown peers.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Enable for session'))]));
     if(yes==true)await _run(()async{controller.trustForSession(true);});
   }
-  Widget panel({required Widget child})=>Padding(padding:const EdgeInsets.only(bottom:12),child:Material(color:surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18),side:const BorderSide(color:border)),clipBehavior:Clip.antiAlias,child:Padding(padding:const EdgeInsets.all(16),child:child)));
-  Widget statusChip()=>Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:7),decoration:BoxDecoration(color:controller.connected?const Color(0xff164039):const Color(0xff1b344b),borderRadius:BorderRadius.circular(24)),child:Text(controller.status,style:TextStyle(color:controller.connected?teal:Colors.white70,fontSize:12,fontWeight:FontWeight.w600)));
+  Widget panel({required Widget child})=>Padding(padding:const EdgeInsets.only(bottom:10),child:Material(color:surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18),side:const BorderSide(color:border)),clipBehavior:Clip.antiAlias,child:Padding(padding:const EdgeInsets.all(14),child:child)));
+  Widget statusChip()=>Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:7),decoration:BoxDecoration(color:controller.connected?const Color(0xff164039):const Color(0xff1b344b),borderRadius:BorderRadius.circular(24)),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:168),child:Text(controller.status,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:controller.connected?teal:Colors.white70,fontSize:12,fontWeight:FontWeight.w600))));
   @override Widget build(BuildContext context){
     return LayoutBuilder(builder:(context,box){
       final desktop=(widget.desktopPreview??Platform.isWindows)&&box.maxWidth>=800;
       final tabs=const [NavigationDestination(icon:Icon(Icons.swap_horiz),label:'Share'),NavigationDestination(icon:Icon(Icons.history),label:'History'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Settings')];
-      if(!desktop)return Scaffold(appBar:AppBar(backgroundColor:dark,title:Row(children:[Image.asset('assets/cassette-logo.png',width:28,height:28),const SizedBox(width:8),const Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_settings()])),bottomNavigationBar:NavigationBar(backgroundColor:const Color(0xff101e2f),selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:tabs));
+      if(!desktop)return Scaffold(appBar:AppBar(backgroundColor:dark,title:Row(children:[Image.asset('assets/cassette-logo.png',width:28,height:28),const SizedBox(width:8),const Flexible(child:Text('CassetteDrop',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:FontWeight.w800)))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_settings()])),bottomNavigationBar:NavigationBar(height:64,backgroundColor:const Color(0xff101e2f),selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:tabs));
       // At 125% DPI the same outer Windows footprint has only ~934 logical
       // pixels. Keep the two transfer panels, but let navigation wrap instead of
       // forcing a wide segmented control between the full logo and status.
@@ -170,50 +198,64 @@ class _HomeState extends State<Home>{
           ]):Row(children:[brand,Expanded(child:Center(child:nav)),statusChip()])),
         const Divider(height:1,color:border),
         Expanded(child:IndexedStack(index:tab,children:[_share(desktop:true),_history(),_settings()])),
-        const Divider(height:1,color:border),const Padding(padding:EdgeInsets.symmetric(vertical:10,horizontal:24),child:SizedBox(width:double.infinity,child:Wrap(alignment:WrapAlignment.spaceBetween,spacing:12,runSpacing:4,children:[Text('CassetteDrop © 2026 Bhopendra Singh Gautam',style:TextStyle(color:Colors.white60,fontSize:12)),Text('Native desktop • encrypted peer-to-peer',style:TextStyle(color:Colors.white54,fontSize:12))]))),
+        const Divider(height:1,color:border),const Padding(padding:EdgeInsets.symmetric(vertical:8,horizontal:24),child:SizedBox(width:double.infinity,child:Wrap(alignment:WrapAlignment.spaceBetween,spacing:12,runSpacing:4,children:[Text('CassetteDrop © 2026 Bhopendra Singh Gautam',style:TextStyle(color:Colors.white60,fontSize:12)),Text('Native desktop • encrypted peer-to-peer',style:TextStyle(color:Colors.white54,fontSize:12))]))),
       ])));
     });
   }
   Widget _share({bool desktop=false}){
     final t=controller.transfer,pending=controller.pending,output=controller.output;
+    final quickNotice=_quickFailure??((controller.detail.toLowerCase().contains('quick pair')||controller.detail.toLowerCase().contains('quick-pair'))?controller.detail:null);
+    final busy=_quickStarting||controller.pairing||t!=null||pending!=null;
     final panels=<Widget>[
       panel(child:Column(children:[
-        SizedBox(height:130,width:220,child:CassetteDeck(active:tab==0&&t!=null&&!t.canceled&&!t.finalizing&&t.done<t.size&&(t.direction=='recv'||t.accepted))),
+        SizedBox(height:118,width:220,child:CassetteDeck(active:tab==0&&t!=null&&!t.canceled&&!t.finalizing&&t.done<t.size&&(t.direction=='recv'||t.accepted))),
         const SizedBox(height:8),Text('Direct file transfer',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.bold)),
         Text(Platform.isWindows?'Native Windows • private peer-to-peer':'Native Android • private peer-to-peer',style:const TextStyle(color:Colors.white60)),
-        const SizedBox(height:15),SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:controller.canSend?_choose:null,icon:const Icon(Icons.folder_open),label:const Text('Choose files'))),
+        const SizedBox(height:12),ConstrainedBox(constraints:const BoxConstraints(maxWidth:240),child:SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:controller.canSend?_choose:null,icon:const Icon(Icons.folder_open),label:const Text('Choose files')))),
         if(!controller.canSend)const Padding(padding:EdgeInsets.only(top:6),child:Text('Pair with a device before selecting a file.',style:TextStyle(fontSize:12,color:Colors.white60))),
       ])),
       panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         const Text('PAIR A DEVICE',style:TextStyle(color:teal,fontSize:12,fontWeight:FontWeight.bold,letterSpacing:1.1)),
         const SizedBox(height:8),Text(controller.peer.isEmpty?'No paired device':controller.peer,style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
-        const SizedBox(height:12),Wrap(spacing:8,runSpacing:8,children:[
-          if(Platform.isWindows)FilledButton.icon(onPressed:controller.pairing||t!=null||pending!=null?null:_createQuick,icon:const Icon(Icons.qr_code),label:const Text('Quick pair')),
-          FilledButton.tonalIcon(onPressed:controller.pairing||t!=null||pending!=null?null:()=>_run(controller.createInvite),icon:const Icon(Icons.add_link),label:const Text('Manual invite')),
-          if(Platform.isAndroid||Platform.isIOS)OutlinedButton.icon(onPressed:controller.pairing||t!=null||pending!=null?null:_scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan QR')),
-        ]),
-        if(controller.quickToken!=null)...[const SizedBox(height:10),FilledButton.tonalIcon(onPressed:_showQuickQR,icon:const Icon(Icons.qr_code),label:const Text('Show quick-pair QR'))],
-        if(output!=null)...[const SizedBox(height:12),Text(output.type=='offer'?'Invite ready • scan on another device':'Answer ready • scan on inviting device',style:const TextStyle(color:teal)),Wrap(spacing:8,children:[
-          FilledButton.tonalIcon(onPressed:()=>_showQR(output),icon:const Icon(Icons.qr_code),label:const Text('Show QR')),
-          TextButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:output.link));if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Private link copied')));},icon:const Icon(Icons.copy),label:const Text('Copy link')),
-        ])],
-        if(Platform.isWindows)const Padding(padding:EdgeInsets.only(top:10),child:Text('Show QR for your phone. Paste the answer link here; desktop camera scanning is not supported.',style:TextStyle(color:Colors.white60,fontSize:12))),
-        const SizedBox(height:14),TextField(controller:input,maxLines:3,decoration:const InputDecoration(hintText:'Paste invite, answer or quick code',labelText:'Manual pairing link')),
-        const SizedBox(height:8),Wrap(spacing:8,children:[
-          OutlinedButton.icon(onPressed:controller.pairing?null:()async{final c=await Clipboard.getData(Clipboard.kTextPlain);if(mounted&&c?.text!=null)input.text=c!.text!;},icon:const Icon(Icons.paste),label:const Text('Paste')),
-          FilledButton(onPressed:controller.pairing||t!=null||pending!=null?null:()=>_import(input.text),child:const Text('Review link')),
-          if(controller.role!=null||controller.connected)TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.reset),child:const Text('Disconnect')),
-        ]),
+        const SizedBox(height:10),
+        if(_windowsUi)...[
+          const Text('Quick pair with Android on the same Wi-Fi.',style:TextStyle(color:Colors.white60,fontSize:12)),
+          const SizedBox(height:8),
+          Wrap(spacing:8,runSpacing:6,children:[
+            FilledButton.icon(onPressed:busy?null:_createQuick,icon:_quickStarting?const SizedBox(width:16,height:16,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.qr_code),label:Text(_quickStarting?'Preparing…':'Quick pair')),
+            if(controller.quickToken!=null)FilledButton.tonalIcon(onPressed:_showQuickQR,icon:const Icon(Icons.qr_code),label:const Text('Show quick-pair QR')),
+            if(_quickStarting)TextButton(onPressed:_cancelQuick,child:const Text('Cancel setup')),
+          ]),
+          if(_quickStarting)Padding(padding:const EdgeInsets.only(top:6),child:Semantics(liveRegion:true,child:Text(controller.pairing?controller.status:'Preparing the selected LAN address…',style:const TextStyle(color:teal,fontSize:12)))),
+          if(quickNotice!=null&&!_quickStarting)Padding(padding:const EdgeInsets.only(top:8),child:Semantics(liveRegion:true,child:Text(quickNotice,style:TextStyle(color:_quickFailure!=null?Colors.orangeAccent:teal,fontSize:13)))),
+        ],
+        TextButton.icon(key:const Key('manual-pairing-toggle'),onPressed:()=>setState(()=>manualExpanded=!manualExpanded),icon:Icon(manualExpanded?Icons.expand_less:Icons.expand_more),label:const Text('Manual pairing')),
+        if(manualExpanded)...[
+          Wrap(spacing:8,runSpacing:6,children:[
+            FilledButton.tonalIcon(onPressed:busy?null:()=>_run(controller.createInvite),icon:const Icon(Icons.add_link),label:const Text('Manual invite')),
+            if(Platform.isAndroid||Platform.isIOS)OutlinedButton.icon(onPressed:busy?null:_scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan QR')),
+          ]),
+          if(output!=null)...[const SizedBox(height:8),Text(output.type=='offer'?'Invite ready • scan on other device':'Answer ready • return to inviter',style:const TextStyle(color:teal)),Wrap(spacing:8,children:[
+            FilledButton.tonalIcon(onPressed:()=>_showQR(output),icon:const Icon(Icons.qr_code),label:const Text('Show QR')),
+            TextButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:output.link));if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Private link copied')));},icon:const Icon(Icons.copy),label:const Text('Copy link')),
+          ])],
+          const SizedBox(height:8),TextField(key:const Key('manual-link-input'),controller:input,minLines:1,maxLines:2,decoration:const InputDecoration(isDense:true,hintText:'Paste invite or answer',labelText:'Manual pairing link')),
+          const SizedBox(height:6),Wrap(spacing:8,runSpacing:6,children:[
+            OutlinedButton.icon(onPressed:busy?null:()async{final c=await Clipboard.getData(Clipboard.kTextPlain);if(mounted&&c?.text!=null)input.text=c!.text!;},icon:const Icon(Icons.paste),label:const Text('Paste')),
+            FilledButton(onPressed:busy?null:()=>_import(input.text),child:const Text('Review link')),
+          ]),
+        ],
+        if(!_quickStarting&&(controller.role!=null||controller.connected))TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.reset),child:Text(controller.connected?'Disconnect':'Cancel pairing')),
         if(controller.fingerprint.isNotEmpty)...[const Divider(),const Text('Compare pairing fingerprint',style:TextStyle(color:teal)),Text(controller.fingerprint,style:const TextStyle(fontSize:21,fontWeight:FontWeight.w800,letterSpacing:1)),CheckboxListTile(contentPadding:EdgeInsets.zero,value:controller.fingerprintConfirmed,onChanged:controller.connected&&controller.peer.isNotEmpty?(v)=>controller.compareFingerprint(v==true):null,title:const Text('Fingerprints match on both screens'),subtitle:const Text('Only enable trust after confirming the match.'))],
-        SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Trusted-session auto-save'),subtitle:const Text('Off by default. Resets when disconnected.'),value:controller.trustedAutoSave,onChanged:controller.trustedAutoSave||controller.canTrust?(v)=>_toggleTrust(v):null),
+        if(controller.connected||controller.fingerprint.isNotEmpty)SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Trusted-session auto-save'),subtitle:const Text('Off by default. Resets when disconnected.'),value:controller.trustedAutoSave,onChanged:controller.trustedAutoSave||controller.canTrust?(v)=>_toggleTrust(v):null),
       ])),
       if(pending!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('INCOMING FILE',style:TextStyle(color:teal,fontWeight:FontWeight.bold)),const SizedBox(height:8),Text(pending.name,style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(sizeText(pending.size)+' • From '+controller.peer),const SizedBox(height:12),Wrap(spacing:8,children:[FilledButton(onPressed:()=>_run(controller.accept),child:const Text('Accept & save')),OutlinedButton(onPressed:()=>_run(controller.reject),child:const Text('Reject'))])])),
       if(t!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(t.finalizing?'SAVING VERIFIED FILE':t.direction=='send'?'SENDING':'RECEIVING',style:const TextStyle(color:teal)),Text(t.name,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:9),LinearProgressIndicator(value:t.progress),const SizedBox(height:8),Text(sizeText(t.done)+' / '+sizeText(t.size)+' • '+t.speed),TextButton.icon(onPressed:t.finalizing?null:()=>_run(controller.cancel),icon:const Icon(Icons.close),label:Text(t.finalizing?'Saving…':'Cancel transfer'))])),
-      if(controller.detail.isNotEmpty)panel(child:Row(children:[const Icon(Icons.info_outline,color:teal),const SizedBox(width:10),Expanded(child:Text(controller.detail))])),
-      const Padding(padding:EdgeInsets.all(8),child:Text('Direct WebRTC needs an available network path. Use the same Wi-Fi if connection fails. No relay or file server is used. Keep both apps open during transfers.',style:TextStyle(color:Colors.white54,fontSize:12))),
+      if(controller.detail.isNotEmpty&&controller.detail!=quickNotice)panel(child:Row(children:[const Icon(Icons.info_outline,color:teal),const SizedBox(width:10),Expanded(child:Text(controller.detail))])),
+      const Padding(padding:EdgeInsets.all(8),child:Text('Direct encrypted transfer • keep both apps open.',style:TextStyle(color:Colors.white54,fontSize:12))),
     ];
-    if(!desktop)return ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:panels);
-    return Padding(padding:const EdgeInsets.fromLTRB(24,18,24,8),child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    if(!desktop)return ListView(key:const PageStorageKey('share-compact-list'),padding:const EdgeInsets.fromLTRB(12,8,12,12),children:panels);
+    return Padding(padding:const EdgeInsets.fromLTRB(20,12,20,6),child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Expanded(flex:5,child:ListView(primary:false,key:const PageStorageKey('share-desktop-left'),children:[panels.first,...panels.skip(2)])),
       const SizedBox(width:20),
       Expanded(flex:4,child:ListView(primary:false,key:const PageStorageKey('share-desktop-right'),children:[panels[1]])),

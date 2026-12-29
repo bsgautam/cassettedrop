@@ -17,6 +17,12 @@ void main(){
     expect(()=>filterLanSdp(sdp,'192.168.4.99'),throwsStateError);
     expect(()=>filterLanSdp(sdp,'8.8.8.8'),throwsStateError);
     expect(filterLanSdp('c=IN IP4 0.0.0.0\r\n'+sdp,'192.168.4.12').startsWith('c=IN IP4 0.0.0.0'),true);
-    expect(()=>filterLanSdp('c=IN IP4 192.168.5.12\r\n'+sdp,'192.168.4.12'),throwsStateError);
+    final normalized=filterLanSdp('m=application 50002 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 192.168.5.12\r\n'+sdp,'192.168.4.12');
+    expect(normalized,contains('m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'));
+    expect(normalized,contains('c=IN IP4 0.0.0.0\r\n'));
+    expect(normalized,contains(selected));
+    expect(normalized,contains('a=fingerprint:sha-256 AB:CD'));
+    expect(normalized,isNot(contains('192.168.5.12')));
+    expect(()=>filterLanSdp('c=IN IP4 192.168.5.12\r\n'+sdp,'192.168.4.99'),throwsStateError);
   });
 }

@@ -66,8 +66,8 @@ $main=Join-Path $ProjectDirectory 'windows\runner\main.cpp'
 if(Test-Path $main){
   $s=Get-Content $main -Raw
   $s=$s.Replace('L"mobile"','L"CassetteDrop"')
-  # The approved desktop reference is a 1170 x 764 outer window at 100% DPI.
-  # Clamp at small work areas/high display scaling to keep every control reachable.
+  # User-approved screenshot bounds are visible physical pixels, not DIPs.
+  # Start centered; Win32 runner corrects DWM frame margins after first show.
   if($s -notmatch 'Win32Window::Point origin\(10, 10\);\s*Win32Window::Size size\(1280, 720\);'){throw 'Unexpected Flutter runner geometry template'}
   $geometry=@'
   const POINT target_point = {0, 0};
@@ -77,27 +77,155 @@ if(Test-Path $main){
   if (!GetMonitorInfo(monitor, &monitor_info)) {
     monitor_info.rcWork = {0, 0, 1170, 764};
   }
-  const UINT monitor_dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  const double dpi_scale = (monitor_dpi ? monitor_dpi : 96) / 96.0;
   const RECT work = monitor_info.rcWork;
-  const unsigned int work_width = static_cast<unsigned int>((work.right - work.left) / dpi_scale);
-  const unsigned int work_height = static_cast<unsigned int>((work.bottom - work.top) / dpi_scale);
+  const unsigned int work_width = static_cast<unsigned int>(work.right - work.left);
+  const unsigned int work_height = static_cast<unsigned int>(work.bottom - work.top);
   const unsigned int width = work_width < 1170 ? work_width : 1170;
   const unsigned int height = work_height < 764 ? work_height : 764;
-  const unsigned int x = static_cast<unsigned int>(work.left / dpi_scale + (work_width - width) / 2);
-  const unsigned int y = static_cast<unsigned int>(work.top / dpi_scale + (work_height - height) / 2);
+  const unsigned int x = static_cast<unsigned int>(work.left + (work_width - width) / 2);
+  const unsigned int y = static_cast<unsigned int>(work.top + (work_height - height) / 2);
   Win32Window::Point origin(x, y);
   Win32Window::Size size(width, height);
 '@
   $s=[regex]::Replace($s,'Win32Window::Point origin\(10, 10\);\s*Win32Window::Size size\(1280, 720\);',$geometry)
-  $s=$s.Replace('#include <flutter/dart_project.h>','#include <flutter/dart_project.h>' + [Environment]::NewLine + '#include <flutter_windows.h>')
   [IO.File]::WriteAllText($main,$s,[Text.UTF8Encoding]::new($false))
 }
-# Fixed window frame: keep close/minimize and moving the window, remove resize/maximize.
+# Keep normal resizable Windows chrome. The template's Scale() is deliberately
+# bypassed for initial physical geometry so 125% DPI does not inflate the window.
 $win32=Join-Path $ProjectDirectory 'windows\runner\win32_window.cpp'
 $frame=Get-Content -LiteralPath $win32 -Raw
 if($frame -notmatch 'title\.c_str\(\), WS_OVERLAPPEDWINDOW,'){throw 'Unexpected Flutter window style template'}
-$frame=$frame.Replace('title.c_str(), WS_OVERLAPPEDWINDOW,','title.c_str(), WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX),')
+if($frame -notmatch 'Scale\(origin\.x, scale_factor\), Scale\(origin\.y, scale_factor\)' -or $frame -notmatch 'Scale\(size\.width, scale_factor\), Scale\(size\.height, scale_factor\)'){throw 'Unexpected Flutter geometry scaling'}
+$frame=$frame.Replace('Scale(origin.x, scale_factor), Scale(origin.y, scale_factor)','Scale(origin.x, 1.0), Scale(origin.y, 1.0)').Replace('Scale(size.width, scale_factor), Scale(size.height, scale_factor)','Scale(size.width, 1.0), Scale(size.height, 1.0)')
+$frame=[regex]::Replace($frame,'  const POINT target_point = \{static_cast<LONG>\(origin.x\),\s*static_cast<LONG>\(origin.y\)\};\s*  HMONITOR monitor = MonitorFromPoint\(target_point, MONITOR_DEFAULTTONEAREST\);\s*  UINT dpi = FlutterDesktopGetDpiForMonitor\(monitor\);\s*  double scale_factor = dpi / 96.0;','  // The CassetteDrop initial origin and size are explicitly physical pixels.')
+if($frame -match 'double scale_factor = dpi / 96.0;'){throw 'Unexpected DPI template; refuse to leave implicit scaling'}
+$helpers=@'
+constexpr LONG kCassetteVisibleWidth = 1170;
+constexpr LONG kCassetteVisibleHeight = 764;
+constexpr LONG kCassetteMinWidth = 680;
+constexpr LONG kCassetteMinHeight = 460;
+constexpr LONG FitPhysical(LONG want, LONG available) {
+  return want < available ? want : available;
+}
+static_assert(FitPhysical(1170, 1918) == 1170, "125% scaling must not inflate physical width");
+static_assert(FitPhysical(764, 1078) == 764, "physical height remains exact");
+static_assert(FitPhysical(1170, 1024) == 1024, "small monitor work-area clamp");
+LONG ClampPhysical(LONG value, LONG low, LONG high) {
+  if (high < low) return low;
+  return value < low ? low : (value > high ? high : value);
+}
+RECT CassetteVisibleFrame(HWND hwnd, const RECT& outer) {
+  RECT visible = outer;
+  RECT measured{};
+  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                      &measured, sizeof(measured))) &&
+      measured.right > measured.left && measured.bottom > measured.top) {
+    visible = measured;
+  }
+  return visible;
+}
+bool CassetteWorkArea(HMONITOR monitor, RECT* work) {
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfo(monitor, &info)) return false;
+  *work = info.rcWork;
+  return true;
+}
+void FitCassetteVisibleWindow(HWND hwnd, HMONITOR monitor, LONG preferred_width,
+                            LONG preferred_height, bool center,
+                            const RECT* suggested) {
+  RECT work{}, outer{};
+  if (!CassetteWorkArea(monitor, &work) || !GetWindowRect(hwnd, &outer)) return;
+  RECT visible = CassetteVisibleFrame(hwnd, outer);
+  const LONG left_margin = visible.left - outer.left;
+  const LONG top_margin = visible.top - outer.top;
+  const LONG right_margin = outer.right - visible.right;
+  const LONG bottom_margin = outer.bottom - visible.bottom;
+  const LONG width = FitPhysical(preferred_width, work.right - work.left);
+  const LONG height = FitPhysical(preferred_height, work.bottom - work.top);
+  if (width <= 0 || height <= 0) return;
+  const LONG x = center ? work.left + (work.right - work.left - width) / 2
+      : ClampPhysical(suggested ? suggested->left + left_margin : visible.left,
+                      work.left, work.right - width);
+  const LONG y = center ? work.top + (work.bottom - work.top - height) / 2
+      : ClampPhysical(suggested ? suggested->top + top_margin : visible.top,
+                      work.top, work.bottom - height);
+  SetWindowPos(hwnd, nullptr, x - left_margin, y - top_margin,
+               width + left_margin + right_margin,
+               height + top_margin + bottom_margin,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+'@
+if($frame -notmatch '// Dynamically loads the \|EnableNonClientDpiScaling\|'){throw 'Unexpected Win32 template helper placement'}
+$frame=$frame.Replace('// Dynamically loads the |EnableNonClientDpiScaling|',$helpers + [Environment]::NewLine + '// Dynamically loads the |EnableNonClientDpiScaling|')
+$showOld=@'
+bool Win32Window::Show() {
+  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+}
+'@
+$showNew=@'
+bool Win32Window::Show() {
+  const bool was_visible = ShowWindow(window_handle_, SW_SHOWNORMAL);
+  // Apply the visible screenshot footprint once, never reset a user's resize.
+  if (!GetPropW(window_handle_, L"CassetteDropInitialVisibleSize")) {
+    SetPropW(window_handle_, L"CassetteDropInitialVisibleSize", reinterpret_cast<HANDLE>(static_cast<INT_PTR>(1)));
+    DwmFlush();  // Measure the actual composed visible frame, including DPI borders.
+    FitCassetteVisibleWindow(window_handle_,
+                            MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST),
+                            kCassetteVisibleWidth, kCassetteVisibleHeight, true, nullptr);
+  }
+  return was_visible;
+}
+'@
+# Normalize generated line endings before exact template edits.
+$frame=$frame.Replace("`r`n","`n")
+if(!$frame.Contains($showOld.Replace("`r`n","`n"))){throw 'Unexpected Win32 Show template'}
+$frame=$frame.Replace($showOld.Replace("`r`n","`n"),$showNew.Replace("`r`n","`n"))
+$frame=$frame.Replace('case WM_DESTROY:',"case WM_DESTROY:`n      RemovePropW(hwnd, L`"CassetteDropInitialVisibleSize`");")
+$dpiOld=@'
+    case WM_DPICHANGED: {
+      auto newRectSize = reinterpret_cast<RECT*>(lparam);
+      LONG newWidth = newRectSize->right - newRectSize->left;
+      LONG newHeight = newRectSize->bottom - newRectSize->top;
+
+      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
+                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+      return 0;
+    }
+'@
+$dpiNew=@'
+    case WM_GETMINMAXINFO: {
+      auto info = reinterpret_cast<MINMAXINFO*>(lparam);
+      RECT work{};
+      if (CassetteWorkArea(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &work)) {
+        info->ptMinTrackSize.x = FitPhysical(kCassetteMinWidth, work.right - work.left);
+        info->ptMinTrackSize.y = FitPhysical(kCassetteMinHeight, work.bottom - work.top);
+        return 0;
+      }
+      break;
+    }
+    case WM_DPICHANGED: {
+      auto suggested = reinterpret_cast<RECT*>(lparam);
+      if (IsZoomed(hwnd)) {
+        // Normal maximized window behavior across monitors.
+        SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left, suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+      }
+      RECT old_outer{};
+      if (GetWindowRect(hwnd, &old_outer)) {
+        RECT old_visible = CassetteVisibleFrame(hwnd, old_outer);
+        // Preserve the user's current physical visible dimensions if the new work area fits.
+        FitCassetteVisibleWindow(hwnd, MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST),
+            old_visible.right - old_visible.left, old_visible.bottom - old_visible.top,
+            false, suggested);
+      }
+      return 0;
+    }
+'@
+if(!$frame.Contains($dpiOld.Replace("`r`n","`n"))){throw 'Unexpected Win32 DPI handler template'}
+$frame=$frame.Replace($dpiOld.Replace("`r`n","`n"),$dpiNew.Replace("`r`n","`n"))
 [IO.File]::WriteAllText($win32,$frame,[Text.UTF8Encoding]::new($false))
 if($IconPath){
   Copy-Item -LiteralPath $IconPath -Destination (Join-Path $ProjectDirectory 'windows\runner\resources\app_icon.ico') -Force
@@ -200,20 +328,50 @@ using System;
 using System.Runtime.InteropServices;
 public static class CassetteWindowCheck {
   [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct MonitorInfo { public uint Size; public Rect Monitor, Work; public uint Flags; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out Rect rect,int size);
   [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetStyle(IntPtr hwnd,int nIndex);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int cx,int cy,uint flags);
+  public static Rect Visible(IntPtr hwnd) {
+    Rect rect;
+    if(DwmGetWindowAttribute(hwnd,9,out rect,Marshal.SizeOf<Rect>())==0 && rect.Right>rect.Left && rect.Bottom>rect.Top) return rect;
+    if(!GetWindowRect(hwnd,out rect)) throw new Exception("Window rect unavailable");
+    return rect;
+  }
+  public static Rect WorkArea(IntPtr hwnd) {
+    var info=new MonitorInfo{Size=(uint)Marshal.SizeOf<MonitorInfo>()};
+    if(!GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info)) throw new Exception("Work area unavailable");
+    return info.Work;
+  }
 }
 '@
-     $rect=[CassetteWindowCheck+Rect]::new()
-     if(![CassetteWindowCheck]::GetWindowRect($handle,[ref]$rect)){throw 'Window geometry query failed'}
+     Start-Sleep -Milliseconds 500
+     $rect=[CassetteWindowCheck]::Visible($handle)
+     $work=[CassetteWindowCheck]::WorkArea($handle)
      $style=[CassetteWindowCheck]::GetStyle($handle,-16).ToInt64()
-     if(($style -band 0x00040000) -ne 0 -or ($style -band 0x00010000) -ne 0){throw 'Fixed-size window still has resize/maximize style'}
+     if(($style -band 0x00040000) -eq 0 -or ($style -band 0x00010000) -eq 0){throw 'Window resize/maximize styles missing'}
      $dpi=[CassetteWindowCheck]::GetDpiForWindow($handle)
      if($dpi -eq 0){$dpi=96}
      $width=$rect.Right-$rect.Left;$height=$rect.Bottom-$rect.Top
-     if($width -gt [math]::Ceiling(1170*$dpi/96)+2 -or $height -gt [math]::Ceiling(764*$dpi/96)+2){throw 'Native window exceeds approved logical bounds'}
-     Write-Host "Actual native window: ${width}x${height} physical pixels at ${dpi} DPI, fixed resize/maximize styles confirmed"
+     $expectedWidth=[math]::Min(1170,$work.Right-$work.Left)
+     $expectedHeight=[math]::Min(764,$work.Bottom-$work.Top)
+     if([math]::Abs($width-$expectedWidth) -gt 2 -or [math]::Abs($height-$expectedHeight) -gt 2){throw "Visible physical size mismatch: ${width}x${height}, expected ${expectedWidth}x${expectedHeight}"}
+     Write-Host "Actual native visible window: ${width}x${height} physical pixels at ${dpi} DPI, normal resize/maximize styles confirmed"
+     $outer=[CassetteWindowCheck+Rect]::new()
+     if(![CassetteWindowCheck]::GetWindowRect($handle,[ref]$outer)){throw 'Outer geometry unavailable'}
+     $smallerWidth=[math]::Max(680,$outer.Right-$outer.Left-120)
+     $smallerHeight=[math]::Max(460,$outer.Bottom-$outer.Top-100)
+     if(![CassetteWindowCheck]::SetWindowPos($handle,[IntPtr]::Zero,0,0,$smallerWidth,$smallerHeight,0x16)){throw 'Resize observation failed'}
+     Start-Sleep -Milliseconds 500
+     $resized=[CassetteWindowCheck]::Visible($handle)
+     $resizedWidth=$resized.Right-$resized.Left
+     $resizedHeight=$resized.Bottom-$resized.Top
+     if($resizedWidth -ge $width -or $resizedHeight -ge $height){throw 'Window cannot be resized smaller'}
+     Write-Host "Actual smaller resize: ${resizedWidth}x${resizedHeight} physical pixels"
    }else{Write-Host 'Hosted runner did not expose a native desktop window; physical geometry remains unverified.'}
  }finally{if(!$appProc.HasExited){$appProc.CloseMainWindow()|Out-Null;if(!$appProc.WaitForExit(5000)){$appProc.Kill();$appProc.WaitForExit()}}}
  $uninstall=Join-Path $installed 'Uninstall.exe'

@@ -71,33 +71,55 @@ bool sameLanSubnet(String a,String b){
   final x=lanIpv4Octets(a),y=lanIpv4Octets(b);
   return x!=null&&y!=null&&x.take(3).join('.')==y.take(3).join('.')&&a!=b;
 }
-Future<List<String>> availableLanIpv4()async{
-  final result=<String>{};
+Future<Map<String,String>> availableLanIpv4Labels()async{
+  final result=<String,String>{};
   for(final nic in await NetworkInterface.list(type:InternetAddressType.IPv4,includeLoopback:false,includeLinkLocal:false)){
-    for(final addr in nic.addresses){if(lanIpv4Octets(addr.address)!=null)result.add(addr.address);}
+    final label=nic.name.trim();final display=label.length<=40?label:'';
+    for(final addr in nic.addresses){if(lanIpv4Octets(addr.address)!=null)result[addr.address]=display;}
   }
-  return result.toList()..sort();
+  return result;
 }
+Future<List<String>> availableLanIpv4()async=>(await availableLanIpv4Labels()).keys.toList()..sort();
 /// Trim only ICE candidate entries. Preserve all other SDP lines and the
 /// session fingerprint. No non-host/mDNS/public/other-interface candidates.
 String filterLanSdp(String sdp,String localIpv4){
   if(lanIpv4Octets(localIpv4)==null)throw StateError('Select a private LAN IPv4 address.');
   final lines=sdp.split('\n');final kept=<String>[];
-  var valid=0;
+  var valid=0;var normalizeDefault=false;
   for(final line in lines){
     final clean=line.trimRight();
     if(clean.startsWith('c=')){
       final fields=clean.split(RegExp(r'\s+'));
-      if(fields.length!=3||fields[0]!='c=IN'||fields[1]!='IP4'||(fields[2]!='0.0.0.0'&&fields[2]!=localIpv4))throw StateError('Default ICE route differs from the selected private IPv4. Choose another LAN address or use manual pairing.');
+      if(fields.length!=3||fields[0]!='c=IN'||!['IP4','IP6'].contains(fields[1]))throw StateError('Invalid default ICE route. Try manual pairing.');
+      if(fields[1]!='IP4'||(fields[2]!='0.0.0.0'&&fields[2]!=localIpv4)){
+        normalizeDefault=true;
+        kept.add('c=IN IP4 0.0.0.0'+(line.endsWith('\r')?'\r':''));
+        continue;
+      }
     }
     if(clean.startsWith('a=candidate:')){
       final fields=clean.split(RegExp(r'\s+'));
-      if(fields.length<8||fields[4]!=localIpv4||fields[6]!='typ'||fields[7]!='host')continue;
+      if(fields.length<8||fields[4]!=localIpv4||fields[6]!='typ'||fields[7]!='host'||!['udp','tcp'].contains(fields[2].toLowerCase())||fields.contains('raddr')||fields.contains('rport'))continue;
+      final port=int.tryParse(fields[5]);if(port==null||port<1||port>65535)continue;
       valid++;
     }
     kept.add(line);
   }
-  if(valid==0)throw StateError('No host candidate for the selected LAN address. Use manual pairing instead.');
+  if(valid==0)throw StateError('No host candidate for the selected LAN address. Choose the active Wi-Fi adapter or use manual pairing.');
+  // An ICE-only SDP may advertise the discard address and port 9 until
+  // candidate selection. When the engine chose another default adapter,
+  // keep only the exact selected host candidates and publish that placeholder
+  // rather than leaking the unrelated default endpoint.
+  if(normalizeDefault){
+    for(var i=0;i<kept.length;i++){
+      final line=kept[i];
+      if(line.startsWith('m=application ')){
+        final fields=line.trimRight().split(RegExp(r'\s+'));
+        if(fields.length<4||int.tryParse(fields[1])==null)throw StateError('Invalid data-channel SDP. Try manual pairing.');
+        fields[1]='9';kept[i]=fields.join(' ')+(line.endsWith('\r')?'\r':'');
+      }
+    }
+  }
   return kept.join('\n');
 }
 PairCode jsonPairCode(String json)=>PairCode.parse(base64Url.encode(utf8.encode(json)).replaceAll('=',''));
@@ -218,20 +240,29 @@ class TransferController extends ChangeNotifier {
   Future<void> createQuickInvite(String localIpv4)async{
     if(!Platform.isWindows)throw UnsupportedError('Quick pairing is hosted by Windows in this preview.');
     if(pairing||transfer!=null||pending!=null)throw StateError('Finish the current action first.');
-    if(!(await availableLanIpv4()).contains(localIpv4))throw StateError('This local LAN address is no longer available.');
-    await reset(message:'');final ep=_epoch;role='offer';sid=randomId();pairing=true;status='Preparing quick pair…';_emit();
+    final clearing=reset(message:'');final ep=_epoch;
+    try{await clearing.timeout(const Duration(seconds:4));}on TimeoutException{throw StateError('Previous connection did not close. Retry or restart CassetteDrop.');}
+    if(!_live(ep))return;
+    role='offer';sid=randomId();pairing=true;status='Checking selected LAN address…';_emit();
     try{
+      await (()async{
+      if(!(await availableLanIpv4()).contains(localIpv4))throw StateError('This local LAN address is no longer available. Select the active Wi-Fi adapter.');
+      if(!_live(ep))return;
+      status='Creating local connection…';_emit();
       final p=await _newPeer(ep,localOnly:true);final init=RTCDataChannelInit()..ordered=true;
-      _bind(await p.createDataChannel('cassettedrop',init),ep);
-      final desc=await _gather(p,ep,await p.createOffer());if(!_live(ep,p))return;
+      final dc=await p.createDataChannel('cassettedrop',init);if(!_live(ep,p)){await dc.close();return;}_bind(dc,ep);
+      status='Gathering local Wi-Fi route…';_emit();
+      final offerDescription=await p.createOffer();if(!_live(ep,p))return;
+      final desc=await _gather(p,ep,offerDescription);if(!_live(ep,p))return;
       final offer=PairCode('offer',sid!,filterLanSdp(desc.sdp!,localIpv4));
+      status='Starting private invitation…';_emit();
       final host=await LanPairingHost.start(localIpv4:localIpv4,offer:jsonEncode(offer.toJson()),onAnswer:(raw)async{
         if(!_live(ep,p)||connected)throw StateError('Quick pairing session ended.');
         final answer=jsonPairCode(raw);if(answer.type!='answer'||answer.sid!=sid)throw StateError('Wrong quick pairing session.');
         pairing=true;status='Connecting…';_emit();
         await p.setRemoteDescription(RTCSessionDescription(answer.sdp,'answer'));if(!_live(ep,p))throw StateError('Pairing canceled.');
         await _calculateFingerprint(ep);if(!_live(ep,p))throw StateError('Pairing canceled.');pairing=false;_emit();
-      },onError:(_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair failed. Try manual pairing.'));});
+      },onError:(_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair could not complete. Check same Wi-Fi and try again, or use manual pairing.'));});
       if(!_live(ep,p)){await host.close();return;}
       _lanHost=host;quickToken=host.token;quickExpiresAt=host.expiresAt;
       pairing=false;status='Waiting for phone';detail='Scan the private quick-pair QR on Android. It expires automatically.';_emit();
@@ -240,7 +271,15 @@ class TransferController extends ChangeNotifier {
         _lanHost=null;quickToken=null;quickExpiresAt=null;
         if(!host.isClaimed&&!connected){unawaited(reset(message:'Quick-pair invite expired. Create a new invite.'));}else{_emit();}
       }).catchError((_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair ended. Try manual pairing.'));}));
-    }catch(e){if(_live(ep))await reset(message:e.toString());}
+      })().timeout(const Duration(seconds:20));
+    }catch(e){
+      if(!_live(ep))return;
+      final message=e is TimeoutException?'Quick pair timed out at $status Check the selected Wi-Fi adapter, then retry or use manual pairing.':e.toString().replaceFirst('Bad state: ','');
+      // reset increments the epoch before awaiting close. Any late connection
+      // or LAN host from the timed-out attempt is closed by its epoch checks.
+      unawaited(reset(message:message));
+      throw StateError(message);
+    }
   }
   Future<void> joinQuickInvite(String token,String localIpv4,{required bool confirmed})async{
     if(!Platform.isAndroid)throw UnsupportedError('Quick-pair scanning is supported on Android in this preview.');
