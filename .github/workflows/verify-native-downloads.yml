@@ -1,0 +1,23 @@
+name: Check public native preview downloads
+on:
+  push:
+    branches: [flutter-native-preview]
+    paths: ['.github/workflows/verify-native-downloads.yml']
+permissions:
+  contents: read
+jobs:
+  public-get:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Unauthenticated full downloads and expected SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://github.com/bsgautam/cassettedrop/releases/download/native-preview-v0.1.0
+          curl --fail --location --retry 2 --silent --show-error "$base/CassetteDrop-Flutter-Android-arm64.apk" -o android.apk
+          curl --fail --location --retry 2 --silent --show-error "$base/CassetteDrop-Native-Windows-x64-Setup.zip" -o windows.zip
+          echo "40f11c2b80f9e48f69ec22a3c04c3e352382ea9a16c850e3cc83e6da485d6459  android.apk" | sha256sum -c -
+          echo "8673573828e13fc278aae2e8f3f34263391defc70d4efcc95d95e210dc96efe4  windows.zip" | sha256sum -c -
+          unzip -t android.apk >/dev/null
+          unzip -t windows.zip >/dev/null
