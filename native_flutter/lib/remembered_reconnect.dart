@@ -187,3 +187,8 @@ class RememberedReconnect {
     await attempt(1);
   }
 }
+
+/// Fast retry only after a classified transient failure before any answer/ACK.
+bool eligibleRememberedPreAnswerRetry({required bool transient,required bool sameRecord,required bool foreground,required bool allowed,required bool answerAttempted,required bool acknowledged,required bool connected,required bool activeTransfer})=>
+ transient&&sameRecord&&foreground&&allowed&&!answerAttempted&&!acknowledged&&!connected&&!activeTransfer;
+Duration rememberedPreAnswerRetryDelay(int consecutiveFailures,{required bool windows})=>Duration(seconds:switch(consecutiveFailures.clamp(1,6)){1=>windows?2:3,2=>5,3=>10,4=>15,5=>30,_=>45});

@@ -40,9 +40,17 @@ void main(){
       expect(tester.takeException(),isNull);
       await tester.tap(find.text('Credits'));await tester.pumpAndSettle();
       expect(find.text('Credits & About').hitTestable(),findsOneWidget);
-      expect(find.text('Version 0.1.7 • Native Windows'),findsOneWidget);
+      expect(find.text('Version 0.1.8 • Native Windows'),findsOneWidget);
+      await tester.scrollUntilVisible(find.text('PRIVACY'),250,scrollable:find.byType(Scrollable).first);
+      expect(find.text('PRIVACY').hitTestable(),findsOneWidget);
+      expect(find.textContaining('Windows checks official HTTPS release metadata'),findsOneWidget);
       await tester.tap(find.text('Settings'));await tester.pumpAndSettle();
-      expect(find.text('DEVICE IDENTITY').hitTestable(),findsOneWidget);expect(tester.takeException(),isNull);
+      await tester.scrollUntilVisible(find.text('SAVE LOCATION'),200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('SAVE LOCATION').hitTestable(),findsOneWidget);
+    await tester.scrollUntilVisible(find.text('DEVICE IDENTITY'),200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('DEVICE IDENTITY').hitTestable(),findsOneWidget);
+    await tester.scrollUntilVisible(find.text('CONNECTION DIAGNOSTICS'),200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('CONNECTION DIAGNOSTICS').hitTestable(),findsOneWidget);expect(tester.takeException(),isNull);
    });
  }
  testWidgets('compact resized Windows viewport keeps Quick Pair and controls accessible',(tester)async{
@@ -64,7 +72,12 @@ void main(){
    await tester.tap(find.text('Credits'));await tester.pumpAndSettle();
    expect(find.text('Credits & About').hitTestable(),findsOneWidget);
    await tester.tap(find.text('Settings'));await tester.pumpAndSettle();
-   expect(find.text('DEVICE IDENTITY').hitTestable(),findsOneWidget);expect(tester.takeException(),isNull);
+   await tester.scrollUntilVisible(find.text('SAVE LOCATION'),200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('SAVE LOCATION').hitTestable(),findsOneWidget);
+    await tester.scrollUntilVisible(find.text('DEVICE IDENTITY'),200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('DEVICE IDENTITY').hitTestable(),findsOneWidget);
+    await tester.scrollUntilVisible(find.text('CONNECTION DIAGNOSTICS'),200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('CONNECTION DIAGNOSTICS').hitTestable(),findsOneWidget);expect(tester.takeException(),isNull);
  });
  for(final fails in [false,true]){
    testWidgets('IP selection shows progress then ${fails?'failure and retry':'automatic QR and reopen fallback'}',(tester)async{

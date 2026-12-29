@@ -6,6 +6,8 @@ import 'remembered_vault.dart';
 import 'remembered_reconnect.dart';
 import 'pairing_arbitration.dart';
 import 'connection_diagnostics.dart';
+import 'receive_folder.dart';
+import 'storage_capacity.dart';
 import 'remembered_discovery.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -97,6 +99,8 @@ class IncomingOffer{final String id,name;final int size;const IncomingOffer(this
 class ActiveTransfer{
   final String direction,id,name;final int size;final File? source;
   Directory? scratch; File? partial; RandomAccessFile? writer;
+  ReceiveFolderSnapshot? customFolder;
+  bool folderManual=false,folderUnknownConfirmed=false;
   int done=0,acked=0;bool accepted=false,canceled=false,finalizing=false,payloadFinished=false;
   Uint8List hash=Uint8List(32);final Stopwatch timer=Stopwatch()..start();
   ActiveTransfer(this.direction,this.id,this.name,this.size,{this.source});
@@ -161,6 +165,32 @@ class TransferController extends ChangeNotifier {
   final _diagnostics=ConnectionDiagnostics()..record(ConnectionStage.startup);
   bool _manualDisconnect=false;
   int _diagnosticConnectedEpoch=-1;
+  int _fastRetryFailures=0;
+  String? _fastRetryRecordId;
+  bool _rememberAnswerAttempted=false;
+  void _clearFastRetry(){_fastRetryFailures=0;_fastRetryRecordId=null;}
+  void _lanDiagnostic(LanPairDiagnostic stage){
+    if(stage==LanPairDiagnostic.clientAnswerSending||stage==LanPairDiagnostic.hostAnswerValidated)_rememberAnswerAttempted=true;
+    _trace(switch(stage){
+      LanPairDiagnostic.hostListenerFailed=>ConnectionStage.hostListenerFailed,
+      LanPairDiagnostic.hostExpired=>ConnectionStage.hostExpired,
+      LanPairDiagnostic.hostAttemptLimit=>ConnectionStage.hostAttemptLimit,
+      LanPairDiagnostic.hostPreAnswerTransport=>ConnectionStage.hostPreAnswerTransport,
+      LanPairDiagnostic.hostRejectedAnswer=>ConnectionStage.hostRejectedAnswer,
+      LanPairDiagnostic.hostApplyFailed=>ConnectionStage.hostApplyFailed,
+      LanPairDiagnostic.hostAckFailed=>ConnectionStage.hostAckFailed,
+      LanPairDiagnostic.hostAnswerValidated=>ConnectionStage.hostAnswerValidated,
+      LanPairDiagnostic.hostAnswerApplied=>ConnectionStage.hostAnswerApplied,
+      LanPairDiagnostic.hostAckSent=>ConnectionStage.hostAckSent,
+      LanPairDiagnostic.clientTransportConnected=>ConnectionStage.clientTransportConnected,
+      LanPairDiagnostic.clientChallengeAuthenticated=>ConnectionStage.clientChallengeAuthenticated,
+      LanPairDiagnostic.clientOfferValidated=>ConnectionStage.clientOfferValidated,
+      LanPairDiagnostic.clientAnswerValidated=>ConnectionStage.clientAnswerValidated,
+      LanPairDiagnostic.clientAnswerSending=>ConnectionStage.clientAnswerSending,
+      LanPairDiagnostic.clientAnswerSent=>ConnectionStage.clientAnswerSent,
+      LanPairDiagnostic.clientAckReceived=>ConnectionStage.clientAckReceived,
+    });
+  }
   void _trace(ConnectionStage stage){if(!_disposed)_diagnostics.record(stage);}
   DiagnosticConnectionState get _diagnosticState{
     if(connected&&_trust.quickAuthenticated)return DiagnosticConnectionState.connected;
@@ -174,17 +204,17 @@ class TransferController extends ChangeNotifier {
     return _remembered!=null?DiagnosticConnectionState.rememberedAvailable:DiagnosticConnectionState.idle;
   }
   String get connectionDiagnosticsStatus=>diagnosticStateLabel(_diagnosticState);
-  String copyableConnectionDiagnostics()=>_diagnostics.snapshot(current:_diagnosticState,platform:DiagnosticPlatform.android,version:'0.1.5+6');
+  String copyableConnectionDiagnostics()=>_diagnostics.snapshot(current:_diagnosticState,platform:DiagnosticPlatform.android,version:'0.1.6+7');
   Future<void> disconnect()async{_manualDisconnect=true;_trace(ConnectionStage.explicitDisconnected);if(_remembered!=null)rememberStatus='Automatic reconnect paused. Reconnect manually or reopen CassetteDrop.';await reset(message:'Disconnected');}
   Future<void> requestRememberedReconnect()async{if(!canRequestRememberedReconnect)return;_manualDisconnect=false;_trace(ConnectionStage.reconnectRequested);_emit();await reconnectRememberedDevice();}
   final Set<Future<void>> _resetDrains={};
   Future<void> _waitForResetDrain()async{while(_resetDrains.isNotEmpty){await Future.wait(_resetDrains.toList());}}
   String? _consumedQuickToken;
-  bool get canStartExplicitPairing=>!_disposed&&!connected&&pending==null&&transfer==null&&!_pairingArbitration.explicitBusy;
+  bool get canStartExplicitPairing=>!receiveFolderBusy&&!_disposed&&!connected&&pending==null&&transfer==null&&!_pairingArbitration.explicitBusy;
   QuickInviteViewState quickInviteState(String token,DateTime expiry)=>quickInviteView(token:token,expiry:expiry,now:DateTime.now(),activeToken:quickToken,consumedToken:_consumedQuickToken,authenticated:_trust.quickAuthenticated,claimed:_lanHost?.isClaimed==true);
   Future<int?> beginExplicitPairing()async{
     if(!canStartExplicitPairing)return null;
-    final ticket=_pairingArbitration.beginExplicit();if(ticket==null)return null;_manualDisconnect=false;_trace(ConnectionStage.explicitPairRequested);
+    final ticket=_pairingArbitration.beginExplicit();if(ticket==null)return null;_manualDisconnect=false;_clearFastRetry();_trace(ConnectionStage.explicitPairRequested);
     _rememberRetryTimer?.cancel();_rememberRetryTimer=null;
     // reset detaches and invalidates the prior epoch synchronously, then
     // awaits old discovery/lease cleanup before a fresh dialog or QR exists.
@@ -205,9 +235,26 @@ class TransferController extends ChangeNotifier {
   bool get rememberedPairing=>_rememberedResumeId!=null||_resumeStarting;
   bool get rememberedDiscoveryRunning=>_rememberReconnect.running;
   bool get canReconnectRemembered=>!_manualDisconnect&&canRequestRememberedReconnect;
-  bool get canRequestRememberedReconnect=>!_rememberDiscoveryDisabled&&_remembered!=null&&_foreground&&pairingSlotIdle(connected:connected,pairing:pairing,role:role,token:quickToken,starting:_resumeStarting,transferring:transfer!=null||pending!=null,explicitBusy:_pairingArbitration.explicitBusy);
+  bool get canRequestRememberedReconnect=>!_folderAction&&!_rememberDiscoveryDisabled&&_remembered!=null&&_foreground&&pairingSlotIdle(connected:connected,pairing:pairing,role:role,token:quickToken,starting:_resumeStarting,transferring:transfer!=null||pending!=null,explicitBusy:_pairingArbitration.explicitBusy);
 
   bool pairing=false,connected=false,exportToDownloads=true,notifications=false;
+  final _receiveFolderBridge=ReceiveFolderBridge();
+  ReceiveFolderSnapshot receiveFolder=const ReceiveFolderSnapshot.unavailable();
+  bool _folderAction=false,_accepting=false;
+  bool get receiveFolderBusy=>_folderAction||_accepting;
+  bool get canChangeReceiveFolder=>!_pairingArbitration.explicitBusy&&!receiveFolderBusy&&!pairing&&!_resumeStarting&&pending==null&&transfer==null;
+  Future<ReceiveFolderSnapshot> refreshReceiveFolder()async{
+    ReceiveFolderSnapshot next;
+    try{next=await _receiveFolderBridge.describe();}catch(_){next=const ReceiveFolderSnapshot.unavailable();}
+    if(!_disposed){receiveFolder=next;_emit();}return next;
+  }
+  Future<void> changeReceiveFolder({bool reset=false})async{
+    if(!canChangeReceiveFolder)throw StateError('Finish pairing or transfer before changing receive location.');
+    _folderAction=true;_emit();
+    try{final next=reset?await _receiveFolderBridge.reset():await _receiveFolderBridge.choose();
+      if(!_disposed&&next!=null){receiveFolder=next;if(reset)exportToDownloads=true;}
+    }finally{_folderAction=false;_emit();}
+  }
   String status='Not connected',peer='',fingerprint='',detail='',deviceName=Platform.isAndroid?'Android':'My device';
   String? role,sid;PairCode? output;IncomingOffer? pending;ActiveTransfer? transfer;
   final List<HistoryEntry> history=[];
@@ -217,12 +264,12 @@ class TransferController extends ChangeNotifier {
   bool get trustedAutoSave=>_trust.enabled;
   bool get autoSaveQuotaAvailable=>_trust.quotaAvailable;
   SessionTrustTarget? get manualTrustTarget=>pending==null&&transfer==null?_trust.manualTarget:null;
-  bool get canSend=>connected&&_helloValidated&&peer.isNotEmpty&&(!_trust.quickMode||_trust.quickAuthenticated)&&pending==null&&transfer==null;
+  bool get canSend=>!receiveFolderBusy&&connected&&_helloValidated&&peer.isNotEmpty&&(!_trust.quickMode||_trust.quickAuthenticated)&&pending==null&&transfer==null;
   bool get canTrust=>manualTrustTarget!=null;
   void _syncTrust(){
     _trust.updateIdentity(_epoch,sid:sid??'',peer:peer,proof:_actualProof,connected:connected,helloValidated:_helloValidated);
     if(_trust.quickProofMismatch||(_trust.quickMode&&_trust.invalidated)){_trace(ConnectionStage.proofRejected);_trust.invalidate(_epoch);unawaited(reset(message:'Secure pairing fingerprint changed. Reconnect.'));return;}
-    if(_trust.quickAuthenticated){if(_diagnosticConnectedEpoch!=_epoch){_diagnosticConnectedEpoch=_epoch;_trace(ConnectionStage.securePeerConnected);}_resumeTimer?.cancel();_resumeTimer=null;_maybeStartRemember();}
+    if(_trust.quickAuthenticated){if(_diagnosticConnectedEpoch!=_epoch){_diagnosticConnectedEpoch=_epoch;_clearFastRetry();_trace(ConnectionStage.securePeerConnected);}_resumeTimer?.cancel();_resumeTimer=null;_maybeStartRemember();}
     if(_trust.quickMode&&connected&&pending==null&&transfer==null){
       status=_trust.quickAuthenticated?'Connected':'Finishing pairing…';
       detail=_trust.quickAuthenticated?(_trust.enabled?'Securely connected • auto-save on for this session.':'Securely connected • manual receive.'):'Finishing secure pairing…';
@@ -244,6 +291,7 @@ class TransferController extends ChangeNotifier {
   bool _live(int ep,[RTCPeerConnection? p])=>!_disposed&&_epoch==ep&&(p==null||identical(p,_pc));
   Future<File> _historyFile()async=>File((await getApplicationDocumentsDirectory()).path+'/cassettedrop-history.json');
   Future<void> initialize()async{
+    await refreshReceiveFolder();if(_disposed)return;
     try{final f=await _historyFile();if(await f.exists()){
       final x=jsonDecode(await f.readAsString());if(x is Map){if(x['deviceName'] is String)deviceName=x['deviceName'];
       if(x['items'] is List){for(final e in (x['items'] as List).take(30)){try{history.add(HistoryEntry.fromJson(Map<String,dynamic>.from(e as Map)));}catch(_){}}}}
@@ -349,7 +397,7 @@ class TransferController extends ChangeNotifier {
   void setForeground(bool foreground){
     if(_foreground==foreground)return;_foreground=foreground;
     if(!foreground){
-      _trace(ConnectionStage.discoveryPaused);_pairingArbitration.invalidateRemembered();
+      _trace(ConnectionStage.discoveryPaused);_clearFastRetry();_pairingArbitration.invalidateRemembered();
       _rememberRetryTimer?.cancel();_rememberRetryTimer=null;
       unawaited(_rememberReconnect.stop());
       if(_resumeStarting||(_rememberedResumeId!=null&&!_quickAckComplete))unawaited(reset(message:'Remembered discovery paused.'));
@@ -375,15 +423,19 @@ class TransferController extends ChangeNotifier {
   void _notify(String event){if(notifications){unawaited(nativeFiles.invokeMethod<dynamic>('showTransferNotification',{'event':event}).then<void>((_){}).catchError((_){ }));}}
   void _record(ActiveTransfer t,String st,{String location='',String? privatePath}){
     history.insert(0,HistoryEntry(t.name,t.direction,peer.isEmpty?'Peer':peer,st,location,t.size,DateTime.now().millisecondsSinceEpoch,privatePath:privatePath));if(history.length>30)history.removeRange(30,history.length);_persist();}
-  Future<void> reset({String message='Disconnected',bool preserveDiscovery=false,bool reconnectAfter=false})async{
+  Future<void> reset({String message='Disconnected',bool preserveDiscovery=false,bool reconnectAfter=false,bool transientPreAnswer=false})async{
     final drain=Completer<void>();_resetDrains.add(drain.future);_trace(reconnectAfter?ConnectionStage.linkLost:preserveDiscovery?ConnectionStage.rememberedCleanup:ConnectionStage.resetRequested);
     try{
     _clearCassetteCompletion();_rememberRetryTimer?.cancel();_rememberRetryTimer=null;
     final priorRecord=_remembered;
     final retry=shouldRetryRememberedLoss(requested:reconnectAfter,foreground:_foreground,enabled:!_rememberDiscoveryDisabled&&!_manualDisconnect,rememberedId:priorRecord?.id,activeId:_rememberedResumeId??_activeRememberedId);
+    final fast=retry&&eligibleRememberedPreAnswerRetry(transient:transientPreAnswer,sameRecord:priorRecord!=null&&_rememberedResumeId==priorRecord.id,foreground:_foreground,allowed:!_manualDisconnect&&!_rememberDiscoveryDisabled&&!_pairingArbitration.explicitBusy,answerAttempted:_rememberAnswerAttempted,acknowledged:_quickAckComplete,connected:connected,activeTransfer:transfer!=null||pending!=null);
+    Duration retryDelay=const Duration(seconds:15);
+    if(fast){final retryId=priorRecord!.id;if(_fastRetryRecordId!=retryId){_fastRetryRecordId=retryId;_fastRetryFailures=0;}_fastRetryFailures=(_fastRetryFailures+1).clamp(1,6).toInt();retryDelay=rememberedPreAnswerRetryDelay(_fastRetryFailures,windows:false);}
     if(!preserveDiscovery){_pairingArbitration.invalidateRemembered();_resumeStarting=false;}
+    final retryGeneration=_pairingArbitration.rememberedGeneration;
     // Detach prior RTC state before stopping discovery callbacks that may reset it.
-    _abortRemember();_resumeTimer?.cancel();_resumeTimer=null;_rememberRequested=false;_futureAutoReceive=false;_rememberStarted=false;_peerRememberCapable=false;_rememberInterface=null;_rememberedResumeId=null;_activeRememberedId=null;_quickAckComplete=false;
+    _abortRemember();_resumeTimer?.cancel();_resumeTimer=null;_rememberRequested=false;_futureAutoReceive=false;_rememberStarted=false;_peerRememberCapable=false;_rememberInterface=null;_rememberedResumeId=null;_activeRememberedId=null;_quickAckComplete=false;_rememberAnswerAttempted=false;
     if(transfer?.finalizing==true){if(!preserveDiscovery)unawaited(_rememberReconnect.stop());connected=false;_helloValidated=false;_trust.invalidate(_epoch);status='Saving verified file';detail='Connection ended; saving verified file locally.';_emit();return;}
     _epoch++;final resetEpoch=_epoch;final host=_lanHost;_lanHost=null;quickToken=null;quickExpiresAt=null;_consumedQuickToken=null;pairing=false;connected=false;_trust.reset(_epoch);_actualProof='';fingerprint='';_helloSent=false;_helloValidated=false;
     final dc=_dc,p=_pc;_dc=null;_pc=null;role=null;sid=null;output=null;pending=null;
@@ -393,7 +445,8 @@ class TransferController extends ChangeNotifier {
     try{await host?.close();}catch(_){}try{await dc?.close();}catch(_){}try{await p?.close();}catch(_){}try{await p?.dispose();}catch(_){}
     if(t!=null)await _cleanup(t);if(_live(resetEpoch))_messages=Future.value();
     if(retry&&_live(resetEpoch)&&identical(_remembered,priorRecord)&&canReconnectRemembered){
-      _rememberRetryTimer=Timer(const Duration(seconds:15),(){_rememberRetryTimer=null;if(_live(resetEpoch)&&identical(_remembered,priorRecord)&&canReconnectRemembered)unawaited(reconnectRememberedDevice());});
+      _trace(fast?ConnectionStage.preAnswerRetryScheduled:ConnectionStage.normalRetryScheduled);
+      _rememberRetryTimer=Timer(retryDelay,(){_rememberRetryTimer=null;if(_live(resetEpoch)&&_pairingArbitration.rememberedAllowed(retryGeneration)&&identical(_remembered,priorRecord)&&canReconnectRemembered)unawaited(reconnectRememberedDevice());});
     }
     }finally{_resetDrains.remove(drain.future);drain.complete();_emit();}
   }
@@ -403,7 +456,8 @@ class TransferController extends ChangeNotifier {
     _pc=p;p.onDataChannel=(ch){if(_live(ep,p))_bind(ch,ep);};
     p.onConnectionState=(s){if(!_live(ep,p))return;
       if(s==RTCPeerConnectionState.RTCPeerConnectionStateFailed||s==RTCPeerConnectionState.RTCPeerConnectionStateDisconnected||s==RTCPeerConnectionState.RTCPeerConnectionStateClosed){
-        unawaited(reset(message:'Direct connection lost. Check Wi-Fi/network and pair again.',reconnectAfter:true));
+        _trace(s==RTCPeerConnectionState.RTCPeerConnectionStateFailed?ConnectionStage.peerConnectionFailed:s==RTCPeerConnectionState.RTCPeerConnectionStateDisconnected?ConnectionStage.peerConnectionDisconnected:ConnectionStage.peerConnectionClosed);
+        unawaited(reset(message:'Direct connection lost. Check Wi-Fi/network and pair again.',reconnectAfter:true,transientPreAnswer:s!=RTCPeerConnectionState.RTCPeerConnectionStateClosed));
       }else if(s==RTCPeerConnectionState.RTCPeerConnectionStateConnecting){status='Connecting…';_emit();}
     };return p;
   }
@@ -414,7 +468,7 @@ class TransferController extends ChangeNotifier {
     if(p.iceGatheringState==RTCIceGatheringState.RTCIceGatheringStateComplete&&!done.isCompleted)done.complete();
     await Future.any([done.future,Future<void>.delayed(const Duration(seconds:9))]);
     if(!_live(ep,p))throw StateError('Pairing canceled');
-    final local=await p.getLocalDescription();if(local==null||local.sdp==null||!RegExp(r'^a=candidate:',multiLine:true).hasMatch(local.sdp!))throw StateError('No direct route. Try same Wi-Fi. No relay is configured.');
+    final local=await p.getLocalDescription();if(local==null||local.sdp==null||!RegExp(r'^a=candidate:',multiLine:true).hasMatch(local.sdp!))throw const LanPairingException('No direct route. Try same Wi-Fi. No relay is configured.',kind:LanFailureKind.transport);
     return local;
   }
   Future<void> createInvite()async{
@@ -454,7 +508,7 @@ class TransferController extends ChangeNotifier {
       _bind(await p.createDataChannel('cassettedrop',init),ep);
       final desc=await _gather(p,ep,await p.createOffer());if(!_live(ep,p))return;
       final offer=PairCode('offer',sid!,filterLanSdp(desc.sdp!,localIpv4));
-      String? expectedQuickProof;
+      String? expectedQuickProof;bool transientHostFailure=false;
       final host=await LanPairingHost.start(localIpv4:localIpv4,offer:jsonEncode(offer.toJson()),onAnswer:(raw)async{
         if(!_live(ep,p)||connected)throw StateError('Quick pairing session ended.');
         final answer=jsonPairCode(raw);if(answer.type!='answer'||answer.sid!=sid)throw StateError('Wrong quick pairing session.');_trace(ConnectionStage.invitationAuthenticated);
@@ -462,7 +516,7 @@ class TransferController extends ChangeNotifier {
         pairing=true;status='Connecting…';_emit();
         await p.setRemoteDescription(RTCSessionDescription(answer.sdp,'answer'));if(!_live(ep,p))throw StateError('Pairing canceled.');
         await _calculateFingerprint(ep);if(!_live(ep,p))throw StateError('Pairing canceled.');pairing=false;_emit();
-      },onError:(_){if(_live(ep,p))unawaited(reset(message:'Quick pair failed. Retry Quick Pair.',reconnectAfter:rememberedResume!=null));});
+      },diagnostic:(stage){if(_live(ep,p)){_lanDiagnostic(stage);transientHostFailure=stage==LanPairDiagnostic.hostPreAnswerTransport||stage==LanPairDiagnostic.hostListenerFailed;}},onError:(_){if(_live(ep,p))unawaited(reset(message:'Quick pair failed. Retry Quick Pair.',reconnectAfter:rememberedResume!=null,transientPreAnswer:transientHostFailure));});
       if(!_live(ep,p)){await host.close();return;}
       _lanHost=host;quickToken=host.token;quickExpiresAt=host.expiresAt;_trace(ConnectionStage.invitationReady);
       pairing=false;status='Waiting for phone';detail=rememberedResume!=null?'Waiting for authenticated remembered peer.':'Scan the private quick-pair QR on Android. It expires automatically.';_emit();
@@ -473,7 +527,7 @@ class TransferController extends ChangeNotifier {
           _consumedQuickToken=usedToken;_quickAckComplete=true;_trace(ConnectionStage.lanAcknowledged);_trust.completeQuick(ep,offer.sid,expectedQuickProof!);_syncTrust();_emit();if(!_trust.quickAuthenticated&&_live(ep,p))_resumeTimer=Timer(const Duration(seconds:15),(){if(_live(ep,p)&&!_trust.quickAuthenticated){_trace(ConnectionStage.pairingTimeout);unawaited(reset(message:'Quick Pair connection timed out. Retry on the same Wi-Fi.',reconnectAfter:rememberedResume!=null));}});
         }else{_trace(ConnectionStage.invitationFailed);unawaited(reset(message:'Quick pair did not finish securely. Create a new invite.',reconnectAfter:rememberedResume!=null));}
       }).catchError((_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair ended. Retry Quick Pair.',reconnectAfter:rememberedResume!=null));}));
-    }catch(e){if(_live(ep)){_trace(ConnectionStage.invitationFailed);await reset(message:e is LanPairingException?e.message:'Quick Pair connection failed. Retry with a new QR on the same Wi-Fi.',reconnectAfter:rememberedResume!=null);}}
+    }catch(e){if(_live(ep)){_trace(ConnectionStage.invitationFailed);await reset(message:e is LanPairingException?e.message:'Quick Pair connection failed. Retry with a new QR on the same Wi-Fi.',reconnectAfter:rememberedResume!=null,transientPreAnswer:e is LanPairingException&&e.kind==LanFailureKind.transport);}}
   }
   Future<void> joinQuickInvite(String token,String localIpv4,{required bool confirmed,bool autoSave=false,bool remember=false,bool futureAutoReceive=false})=>_joinQuickInvite(token,localIpv4,confirmed:confirmed,autoSave:autoSave,remember:remember,futureAutoReceive:futureAutoReceive);
   Future<void> _joinQuickInvite(String token,String localIpv4,{required bool confirmed,required bool autoSave,required bool remember,required bool futureAutoReceive,RememberedRecord? rememberedResume,int? rememberedWork})async{
@@ -492,21 +546,31 @@ class TransferController extends ChangeNotifier {
         if(!_live(ep))throw StateError('Quick pairing canceled.');
         final offer=jsonPairCode(raw);if(offer.type!='offer')throw StateError('Invalid quick-pair offer.');_trace(ConnectionStage.invitationAuthenticated);
         role='answer';sid=offer.sid;
-        final p=await _newPeer(ep,localOnly:true);
-        await p.setRemoteDescription(RTCSessionDescription(offer.sdp,'offer'));
-        final desc=await _gather(p,ep,await p.createAnswer());if(!_live(ep,p))throw StateError('Quick pairing canceled.');
-        final answer=PairCode('answer',offer.sid,filterLanSdp(desc.sdp!,localIpv4));
+        _trace(ConnectionStage.peerPrepareStarted);
+        final RTCPeerConnection p;
+        try{p=await _newPeer(ep,localOnly:true);_trace(ConnectionStage.peerPrepared);}catch(_){if(!_live(ep))rethrow;_trace(ConnectionStage.peerPrepareFailed);throw const LanPairingException('Local peer preparation failed. Retry Quick Pair.',kind:LanFailureKind.transport);}
+        _trace(ConnectionStage.remoteDescriptionStarted);
+        try{await p.setRemoteDescription(RTCSessionDescription(offer.sdp,'offer'));if(!_live(ep,p))throw StateError('Pairing canceled.');_trace(ConnectionStage.remoteDescriptionApplied);}catch(_){_trace(ConnectionStage.remoteDescriptionFailed);rethrow;}
+        _trace(ConnectionStage.answerCreateStarted);
+        final RTCSessionDescription created;
+        try{created=await p.createAnswer();if(!_live(ep,p))throw StateError('Pairing canceled.');_trace(ConnectionStage.answerCreated);}catch(_){if(!_live(ep,p))rethrow;_trace(ConnectionStage.answerCreateFailed);throw const LanPairingException('Local answer creation failed. Retry Quick Pair.',kind:LanFailureKind.transport);}
+        _trace(ConnectionStage.iceGatherStarted);
+        final RTCSessionDescription desc;
+        try{desc=await _gather(p,ep,created);if(!_live(ep,p))throw StateError('Pairing canceled.');_trace(ConnectionStage.iceGathered);}catch(e){if(!_live(ep,p))rethrow;_trace(ConnectionStage.iceGatherFailed);if(e is LanPairingException)rethrow;if(e is TimeoutException)throw const LanPairingException('Local ICE gathering timed out.',kind:LanFailureKind.transport);rethrow;}
+        _trace(ConnectionStage.routeFilterStarted);
+        final PairCode answer;
+        try{answer=PairCode('answer',offer.sid,filterLanSdp(desc.sdp!,localIpv4));_trace(ConnectionStage.routeFilterReady);}catch(_){_trace(ConnectionStage.routeFilterRejected);rethrow;}
         expectedQuickProof=sdpFingerprintProof(offer.sdp,answer.sdp,strict:true);if(expectedQuickProof==null)throw StateError('Missing or invalid secure DTLS fingerprint.');
         return jsonEncode(answer.toJson());
-      },localIpv4:localIpv4,confirmed:true);
+      },localIpv4:localIpv4,confirmed:true,diagnostic:(stage){if(_live(ep))_lanDiagnostic(stage);});
       if(!_live(ep))return;
       if(expectedQuickProof==null||sid==null)throw StateError('Secure pairing did not produce a fingerprint.');
       _quickAckComplete=true;_trace(ConnectionStage.lanAcknowledged);_trust.completeQuick(ep,sid!,expectedQuickProof!);pairing=false;status=connected?'Finishing pairing…':'Connecting…';detail='Finishing secure pairing…';_syncTrust();_emit();await _calculateFingerprint(ep);
       if(!_trust.quickAuthenticated&&_live(ep))_resumeTimer=Timer(const Duration(seconds:15),(){if(_live(ep)&&!_trust.quickAuthenticated){_trace(ConnectionStage.pairingTimeout);unawaited(reset(message:'Quick Pair connection timed out. Retry on the same Wi-Fi.',reconnectAfter:rememberedResume!=null));}});
-    }catch(e){if(_live(ep)){_trace(ConnectionStage.invitationFailed);await reset(message:e is LanPairingException?e.message:'Quick Pair connection failed. Retry with a new QR on the same Wi-Fi.',reconnectAfter:rememberedResume!=null);}}
+    }catch(e){if(_live(ep)){_trace(ConnectionStage.invitationFailed);await reset(message:e is LanPairingException?e.message:'Quick Pair connection failed. Retry with a new QR on the same Wi-Fi.',reconnectAfter:rememberedResume!=null,transientPreAnswer:e is LanPairingException&&e.kind==LanFailureKind.transport);}}
   }
   void _bind(RTCDataChannel ch,int ep){if(!_live(ep))return;_dc=ch;ch.bufferedAmountLowThreshold=windowSize~/2;
-    ch.onDataChannelState=(s){if(!_live(ep)||!identical(_dc,ch))return;if(s==RTCDataChannelState.RTCDataChannelOpen)unawaited(_opened(ch,ep));if(s==RTCDataChannelState.RTCDataChannelClosed)unawaited(reset(message:'Peer disconnected.',reconnectAfter:true));};
+    ch.onDataChannelState=(s){if(!_live(ep)||!identical(_dc,ch))return;if(s==RTCDataChannelState.RTCDataChannelOpen)unawaited(_opened(ch,ep));if(s==RTCDataChannelState.RTCDataChannelClosed){_trace(ConnectionStage.dataChannelClosed);unawaited(reset(message:'Peer disconnected.',reconnectAfter:true,transientPreAnswer:true));}};
     ch.onMessage=(m){if(!_live(ep)||!identical(_dc,ch))return;_messages=_messages.then((_)async{if(_live(ep)&&identical(_dc,ch))await _onMessage(m,ep);}).catchError((Object e,StackTrace st)async{if(_live(ep)){try{await _ctl({'t':'cancel','reason':'Transfer protocol error'});}catch(_){}await _abort('Transfer failed: $e');}});};
     if(ch.state==RTCDataChannelState.RTCDataChannelOpen)unawaited(_opened(ch,ep));
   }
@@ -550,16 +614,35 @@ class TransferController extends ChangeNotifier {
     }catch(e){if(_live(ep)&&identical(t,transfer))await cancel(message:'Send failed: $e');}
     finally{try{await input?.close();}catch(_){}}
   }
-  Future<void> accept()async{
-    final p=pending,ep=_epoch;if(p==null||transfer!=null)return;
+  Future<void> accept({bool automatic=false,String? confirmedOfferId,String? confirmedFolderGeneration})async{
+    final p=pending,ep=_epoch;if(p==null||transfer!=null||_accepting||_folderAction)return;
     if(p.size>maximumFileSize){await reject('File exceeds 2 GiB receiver limit.');return;}
+    _accepting=true;_emit();
     Directory? scratch;RandomAccessFile? writer;
     try{
+      // Re-query the actual chosen folder immediately before temp allocation;
+      // no stale permission or capacity assumption can accept an incoming file.
+      final folder=await refreshReceiveFolder();
+      if(!_live(ep)||!identical(p,pending)||transfer!=null)return;
+      if(!folder.valid){await reject('Receive location unavailable. Choose a folder or reset to Downloads in Settings.');return;}
+      final confirmed=confirmedOfferId==p.id&&confirmedFolderGeneration!=null&&confirmedFolderGeneration==folder.generation;
+      if(folder.selected){
+        final plan=folder.preflight(p.size,automatic:automatic,confirmed:confirmed);
+        if(plan==null||plan.outcome!=CapacityOutcome.ready){
+          if(folder.unknownDestination&&folder.valid&&folder.localProvider&&(plan?.reason==CapacityReason.destinationCapacityUnknown)){
+            detail='Selected folder capacity cannot be verified. Review this exact incoming file before saving.';_emit();return;
+          }
+          await reject('Selected receive folder cannot safely accept this file. Check permission, free space and filesystem, then retry.');return;
+        }
+      }
+      if(automatic&&!_trust.reserveAutoReceive(p.size)){detail='Auto-save session limit reached. Review this incoming file.';_emit();return;}
       scratch=await (await getTemporaryDirectory()).createTemp('cassettedrop-');final part=File(scratch.path+'/incoming.part');writer=await part.open(mode:FileMode.write);
       if(!_live(ep)||!identical(p,pending)||transfer!=null){await writer.close();await scratch.delete(recursive:true);return;}
       final t=ActiveTransfer('recv',p.id,p.name,p.size)..partial=part..writer=writer..scratch=scratch;
+      t.customFolder=folder.selected?folder:null;t.folderManual=!automatic;t.folderUnknownConfirmed=confirmed;
       transfer=t;pending=null;detail='Receiving '+t.name;_emit();await _ctl({'t':'accept','id':t.id});
-    }catch(e){try{await writer?.close();}catch(_){}try{await scratch?.delete(recursive:true);}catch(_){}if(_live(ep)){if(transfer?.id==p.id)await cancel(message:'Cannot save file: $e');else await reject('Cannot prepare storage.');}}
+    }catch(e){try{await writer?.close();}catch(_){}try{await scratch?.delete(recursive:true);}catch(_){}if(_live(ep)){if(transfer?.id==p.id)await cancel(message:'Cannot save file.');else if(identical(p,pending))await reject('Cannot prepare storage.');}}
+    finally{_accepting=false;_emit();}
   }
   Future<void> reject([String reason='Receiver declined'])async{final p=pending;if(p==null)return;pending=null;detail=reason;_emit();try{await _ctl({'t':'reject','id':p.id,'reason':reason});}catch(e){error(e);}}
   Future<void> cancel({String message='Transfer canceled.'})async{final t=transfer;if(t==null){if(pending!=null)await reject(message);return;}if(t.finalizing){detail='Saving verified file; wait for completion.';_emit();return;}t.canceled=true;_emit();try{await _ctl({'t':'cancel','id':t.id});}catch(_){}await _abort(message);}
@@ -590,8 +673,25 @@ class TransferController extends ChangeNotifier {
     t.finalizing=true;_emit();await t.writer?.flush();await t.writer?.close();t.writer=null;
     if(t.canceled||!_live(ep)||!identical(t,transfer))return;
     String location;String? privatePath;
-    if(exportToDownloads){try{location=await _exportVerified(part,t.name);}catch(_){final f=await _keepPrivate(part,t.name);privatePath=f.path;location='App-private storage; export again from History.';}}
-    else{final f=await _keepPrivate(part,t.name);privatePath=f.path;location='App-private storage';}
+    if(t.customFolder!=null){
+      try{
+        location=await _receiveFolderBridge.save(folder:t.customFolder!,id:t.id,path:part.absolute.path,name:t.name,size:t.size,manual:t.folderManual,unknownCapacityConfirmed:t.folderUnknownConfirmed);
+      }catch(_){
+        // Explicitly disclosed recovery, never a silent Downloads fallback,
+        // never a success ACK or 100% in the failed destination.
+        if(!_live(ep)||!identical(t,transfer))return;
+        String message='Selected folder save failed. No file was exported.';
+        try{final f=await _keepPrivate(part,t.name);privatePath=f.path;message+=' Verified private recovery copy: '+f.path;}
+        catch(_){message+=' No recovery copy could be retained. Retry the transfer.';}
+        if(!_live(ep)||!identical(t,transfer))return;
+        try{await _ctl({'t':'cancel','id':t.id});}catch(_){}
+        _clearCassetteCompletion();_record(t,'Export failed',location:privatePath??'Not saved',privatePath:privatePath);
+        transfer=null;pending=null;detail=message;_emit();await _cleanup(t);
+        if(!connected)await reset(message:message);
+        return;
+      }
+    }else if(exportToDownloads){try{location=await _exportVerified(part,t.name);}catch(_){final f=await _keepPrivate(part,t.name);privatePath=f.path;location='App-private recovery (Downloads export failed): '+f.path;}}
+    else{final f=await _keepPrivate(part,t.name);privatePath=f.path;location='App-private storage: '+f.path;}
     if(t.canceled||!_live(ep)||!identical(t,transfer))return;
     bool acknowledged=false;try{await _ctl({'t':'complete','id':t.id,'hash':hex(t.hash)});acknowledged=true;}catch(_){}
     final message='Received verified: '+t.name+' · '+location+(acknowledged?'':' · Peer confirmation unavailable');
@@ -626,10 +726,10 @@ class TransferController extends ChangeNotifier {
     if(m['t']=='offer'){
       if(m['id'] is! String||!RegExp(r'^[0-9a-f]{32}$').hasMatch(m['id'])||m['size'] is! int||m['size']<0||m['name'] is! String)throw StateError('Invalid offer.');
       if(_trust.quickMode&&!_trust.quickAuthenticated){await _ctl({'t':'reject','id':m['id'],'reason':'Secure pairing is finishing; retry shortly.'});return;}
-      if(transfer!=null||pending!=null){await _ctl({'t':'reject','id':m['id'],'reason':'Receiver busy'});return;}
+      if(transfer!=null||pending!=null||_folderAction){await _ctl({'t':'reject','id':m['id'],'reason':'Receiver busy'});return;}
       if(m['size']>maximumFileSize){await _ctl({'t':'reject','id':m['id'],'reason':'File exceeds receiver limit'});return;}
       _clearCassetteCompletion();pending=IncomingOffer(m['id'],safeName(m['name']),m['size']);detail=peer+' wants to send '+pending!.name;_notify('incoming');_emit();
-      if(_trust.reserveAutoReceive(pending!.size))await accept();else if(trustedAutoSave){detail='Auto-save session limit reached. Review this incoming file.';_emit();}return;
+      if(trustedAutoSave)await accept(automatic:true);return;
     }
     final t=transfer;
     if(m['t']=='cancel'){if(t==null&&pending==null)return;if(m['id']!=null&&m['id']!=t?.id&&m['id']!=pending?.id)return;await _abort('Canceled by peer.');return;}

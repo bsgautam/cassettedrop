@@ -11,6 +11,12 @@ enum ConnectionStage {
   invitationAuthenticated, invitationFailed, lanAcknowledged, dtlsChannelOpen,
   peerHelloValidated, securePeerConnected, proofRejected, linkLost,
   pairingTimeout, resetRequested, rememberedCleanup,
+  preAnswerRetryScheduled, normalRetryScheduled,
+  peerPrepareStarted, peerPrepared, peerPrepareFailed, remoteDescriptionStarted, remoteDescriptionApplied, remoteDescriptionFailed,
+  answerCreateStarted, answerCreated, answerCreateFailed, iceGatherStarted, iceGathered, iceGatherFailed, routeFilterStarted, routeFilterReady, routeFilterRejected,
+  peerConnectionFailed, peerConnectionDisconnected, peerConnectionClosed, dataChannelClosed,
+  hostListenerFailed, hostExpired, hostAttemptLimit, hostPreAnswerTransport, hostRejectedAnswer, hostApplyFailed, hostAckFailed, hostAnswerValidated, hostAnswerApplied, hostAckSent,
+  clientTransportConnected, clientChallengeAuthenticated, clientOfferValidated, clientAnswerValidated, clientAnswerSending, clientAnswerSent, clientAckReceived,
 }
 enum DiagnosticConnectionState {
   idle, rememberedAvailable, manualDisconnected, discovering, listening, waitingForScan, pairing, connected, closing, background,

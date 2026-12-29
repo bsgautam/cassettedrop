@@ -22,6 +22,7 @@ import java.util.concurrent.Executors
 /** Native Android storage bridge for verified Flutter receive files. No WebView or JS bridge. */
 class MainActivity : FlutterActivity() {
     private val executor = Executors.newSingleThreadExecutor()
+    private val safFolder by lazy { SafFolderBridge(this) }
     private var notificationPermissionResult: MethodChannel.Result? = null
     private val channelName = "in.cassettedrop/native_files"
     private val notificationChannel = "cassettedrop_transfers"
@@ -55,9 +56,14 @@ class MainActivity : FlutterActivity() {
                     val event = call.argument<String>("event") ?: ""
                     result.success(showTransferNotification(event))
                 }
-                else -> result.notImplemented()
+                else -> if (!safFolder.handle(call, result)) result.notImplemented()
             }
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        safFolder.onPickerResult(requestCode, resultCode, data)
     }
 
     private fun safeName(value: String): String {
@@ -155,6 +161,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         notificationPermissionResult?.success(false)
         notificationPermissionResult = null
+        safFolder.close()
         executor.shutdown()
         super.onDestroy()
     }

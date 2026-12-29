@@ -10,12 +10,25 @@ import 'pair_qr.dart';
 import 'lan_pairing.dart';
 import 'transfer.dart';
 import 'pairing_arbitration.dart';
+import 'appearance.dart';
 
 const teal=Color(0xff9cefe4),dark=Color(0xff0a1524),surface=Color(0xff122539),border=Color(0xff29475e);
 void main(){WidgetsFlutterBinding.ensureInitialized();runApp(const CassetteDropApp());}
-class CassetteDropApp extends StatelessWidget{
-  const CassetteDropApp({super.key});
-  @override Widget build(BuildContext context)=>MaterialApp(debugShowCheckedModeBanner:false,title:'CassetteDrop',theme:ThemeData(useMaterial3:true,brightness:Brightness.dark,colorScheme:ColorScheme.fromSeed(seedColor:teal,brightness:Brightness.dark,surface:surface),scaffoldBackgroundColor:dark,inputDecorationTheme:const InputDecorationTheme(border:OutlineInputBorder())),home:const Home());
+class CassetteDropApp extends StatefulWidget{
+  final AppearanceController? appearanceOverride;
+  const CassetteDropApp({super.key,this.appearanceOverride});
+  @override State<CassetteDropApp> createState()=>_CassetteDropAppState();
+}
+class _CassetteDropAppState extends State<CassetteDropApp>{
+  late final appearance=widget.appearanceOverride??AppearanceController();
+  @override void initState(){super.initState();appearance.load();}
+  @override void dispose(){if(widget.appearanceOverride==null)appearance.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>AppearanceScope(controller:appearance,child:AnimatedBuilder(animation:appearance,builder:(context,_)=>MaterialApp(
+    debugShowCheckedModeBanner:false,title:'CassetteDrop',
+    theme:cassetteTheme(Brightness.light,appearance.settings.accent),
+    darkTheme:cassetteTheme(Brightness.dark,appearance.settings.accent),
+    themeMode:appearance.settings.mode,themeAnimationDuration:Duration.zero,home:const Home(),
+  )));
 }
 class LanPairChoice {
   final String ip;final bool remember,futureAutoReceive;
@@ -25,14 +38,24 @@ class Home extends StatefulWidget{
   const Home({super.key});
   @override State<Home> createState()=>_HomeState();
 }
-class _HomeState extends State<Home> with WidgetsBindingObserver{
+class _HomeState extends State<Home> with WidgetsBindingObserver,SingleTickerProviderStateMixin{
   final controller=TransferController();final device=TextEditingController();
+  CassettePalette get palette=>CassettePalette.of(context);
+  Color get teal=>palette.accent;
+  Color get dark=>palette.background;
+  Color get surface=>palette.surface;
+  Color get border=>palette.border;
   int tab=0;
+  bool _incomingReview=false;
+  late final AnimationController _brandIntro=AnimationController(vsync:this,duration:const Duration(milliseconds:200));
+  bool _brandStarted=false;
+  @override void didChangeDependencies(){super.didChangeDependencies();if(MediaQuery.disableAnimationsOf(context)){_brandIntro.value=1;_brandStarted=true;}else if(!_brandStarted){_brandStarted=true;_brandIntro.forward();}}
+  Widget _brandLogo(double size)=>StartupCassetteLogo(progress:_brandIntro,size:size);
   bool _animationForeground=true;
   @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);controller.addListener(_changed);controller.initialize().then((_) {if(mounted)device.text=controller.localName;});}
   void _changed(){if(mounted)setState((){});}
   @override void didChangeAppLifecycleState(AppLifecycleState state){final animate=state==AppLifecycleState.resumed;if(mounted&&animate!=_animationForeground)setState(()=>_animationForeground=animate);controller.setForeground(state==AppLifecycleState.resumed||state==AppLifecycleState.inactive);}
-  @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.removeListener(_changed);controller.dispose();device.dispose();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.removeListener(_changed);controller.dispose();device.dispose();_brandIntro.dispose();super.dispose();}
   Future<void> _run(Future<void> Function() work)async{try{await work();}catch(e){controller.error(e);if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}}
   Future<void> _scan()async{
     await _run(()async{final ticket=await controller.beginExplicitPairing();if(ticket==null)return;
@@ -107,7 +130,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
           const SizedBox(height:12),
           if(active&&side>matrix.paddedCount*2)...[
             SizedBox(width:side,height:side,child:PairQrView(matrix:matrix)),
-            const SizedBox(height:8),Text('Expires at ${TimeOfDay.fromDateTime(expires.toLocal()).format(ctx)}',style:const TextStyle(color:teal)),
+            SizedBox(height:8),Text('Expires at ${TimeOfDay.fromDateTime(expires.toLocal()).format(ctx)}',style:TextStyle(color:teal)),
             const Text('Same Wi-Fi • auto-save until disconnect',textAlign:TextAlign.center),
           ],
           const SizedBox(height:12),
@@ -121,19 +144,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   List<Widget> _trustControls(){
     if(!controller.connected)return const [];
     if(controller.quickPairMode){
-      if(!controller.quickPairAuthenticated)return const [Divider(),Text('Finishing secure pairing…',style:TextStyle(color:teal))];
+      if(!controller.quickPairAuthenticated)return [Divider(),Text('Finishing secure pairing…',style:TextStyle(color:teal))];
       return [
         const Divider(),
-        Text(controller.trustedAutoSave?(controller.autoSaveQuotaAvailable?'Auto-save on • this session only':'Auto-save limit reached • review incoming files'):'Auto-save off • review incoming files',style:const TextStyle(color:teal,fontWeight:FontWeight.w600)),
+        Text(controller.trustedAutoSave?(controller.autoSaveQuotaAvailable?'Auto-save on • this session only':'Auto-save limit reached • review incoming files'):'Auto-save off • review incoming files',style:TextStyle(color:teal,fontWeight:FontWeight.w600)),
         if(controller.trustedAutoSave)TextButton(onPressed:()=>controller.trustForSession(false),child:const Text('Turn off auto-save')),
       ];
     }
     return const [];
   }
-  Widget panel({required Widget child})=>Padding(padding:const EdgeInsets.only(bottom:12),child:Material(color:surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18),side:const BorderSide(color:border)),clipBehavior:Clip.antiAlias,child:Padding(padding:const EdgeInsets.all(16),child:child)));
-  Widget statusChip()=>Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:7),decoration:BoxDecoration(color:controller.connected?const Color(0xff164039):const Color(0xff1b344b),borderRadius:BorderRadius.circular(24)),child:ConstrainedBox(constraints:BoxConstraints(maxWidth:math.min(152.0,MediaQuery.sizeOf(context).width*.34)),child:Text(controller.status,maxLines:1,overflow:TextOverflow.ellipsis,semanticsLabel:controller.status,style:TextStyle(color:controller.connected?teal:Colors.white70,fontSize:12,fontWeight:FontWeight.w600))));
+  Widget panel({required Widget child})=>Padding(padding:const EdgeInsets.only(bottom:12),child:Material(color:surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18),side:BorderSide(color:border)),clipBehavior:Clip.antiAlias,child:Padding(padding:const EdgeInsets.all(16),child:child)));
+  Widget statusChip()=>Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:7),decoration:BoxDecoration(color:controller.connected?palette.connectedChip:palette.disconnectedChip,borderRadius:BorderRadius.circular(24)),child:ConstrainedBox(constraints:BoxConstraints(maxWidth:math.min(152.0,MediaQuery.sizeOf(context).width*.34)),child:Text(controller.status,maxLines:1,overflow:TextOverflow.ellipsis,semanticsLabel:controller.status,style:TextStyle(color:controller.connected?palette.success:palette.muted,fontSize:12,fontWeight:FontWeight.w600))));
   @override Widget build(BuildContext context){
-    return Scaffold(appBar:AppBar(backgroundColor:dark,title:Row(children:[Image.asset('assets/cassette-logo.png',width:28,height:28),const SizedBox(width:8),const Flexible(child:Text('CassetteDrop',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:FontWeight.w800)))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_credits(),_settings()])),bottomNavigationBar:NavigationBar(backgroundColor:const Color(0xff101e2f),selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:const [NavigationDestination(icon:Icon(Icons.swap_horiz),label:'Share'),NavigationDestination(icon:Icon(Icons.history),label:'History'),NavigationDestination(icon:Icon(Icons.info_outline),label:'Credits'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Settings')]));
+    return Scaffold(appBar:AppBar(backgroundColor:dark,title:Row(children:[_brandLogo(28),SizedBox(width:8),const Flexible(child:Text('CassetteDrop',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:FontWeight.w800)))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_credits(),_settings()])),bottomNavigationBar:NavigationBar(backgroundColor:palette.nav,selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:const [NavigationDestination(icon:Icon(Icons.swap_horiz),label:'Share'),NavigationDestination(icon:Icon(Icons.history),label:'History'),NavigationDestination(icon:Icon(Icons.info_outline),label:'Credits'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Settings')]));
   }
   Widget _share(){
     final t=controller.transfer,pending=controller.pending;
@@ -142,31 +165,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
         SizedBox(height:130,width:220,child:CassetteDeck(active:tab==0&&_animationForeground&&controller.animateCassette,percent:controller.cassettePercent)),
         const SizedBox(height:8),Text('Direct file transfer',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.bold)),
         const SizedBox(height:15),SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:controller.canSend?_choose:null,icon:const Icon(Icons.folder_open),label:const Text('Choose files'))),
-        if(!controller.canSend)const Padding(padding:EdgeInsets.only(top:6),child:Text('Pair with a device before selecting a file.',style:TextStyle(fontSize:12,color:Colors.white60))),
+        if(!controller.canSend)Padding(padding:EdgeInsets.only(top:6),child:Text('Pair with a device before selecting a file.',style:TextStyle(fontSize:12,color:palette.muted))),
       ])),
       panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        const Text('PAIR A DEVICE',style:TextStyle(color:teal,fontSize:12,fontWeight:FontWeight.bold,letterSpacing:1.1)),
+        Text('PAIR A DEVICE',style:TextStyle(color:teal,fontSize:12,fontWeight:FontWeight.bold,letterSpacing:1.1)),
         const SizedBox(height:8),Text(controller.peer.isEmpty?'No paired device':controller.peer,style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
         const SizedBox(height:12),Wrap(spacing:8,runSpacing:8,children:[
-          if(Platform.isWindows)FilledButton.icon(onPressed:!controller.canStartExplicitPairing?null:_createQuick,icon:const Icon(Icons.qr_code),label:const Text('Quick pair')),
-          OutlinedButton.icon(onPressed:!controller.canStartExplicitPairing?null:_scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan QR')),
+          if(Platform.isWindows)FilledButton.icon(onPressed:controller.receiveFolderBusy||!controller.canStartExplicitPairing?null:_createQuick,icon:const Icon(Icons.qr_code),label:const Text('Quick pair')),
+          OutlinedButton.icon(onPressed:controller.receiveFolderBusy||!controller.canStartExplicitPairing?null:_scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan QR')),
         ]),
         if(controller.quickToken!=null&&!controller.rememberedPairing)...[const SizedBox(height:10),FilledButton.tonalIcon(onPressed:_showQuickQR,icon:const Icon(Icons.qr_code),label:const Text('Show quick-pair QR'))],
         if(controller.role!=null||controller.connected||controller.rememberedPairing||controller.rememberedDiscoveryRunning)TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.disconnect),child:Text(controller.connected?'Disconnect':controller.rememberedDiscoveryRunning?'Cancel reconnect':'Cancel pairing')),
         ..._trustControls(),
-        if(controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:4),child:Text(controller.rememberStatus,style:const TextStyle(color:Colors.white60,fontSize:12))),
+        if(controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:4),child:Text(controller.rememberStatus,style:TextStyle(color:palette.muted,fontSize:12))),
       ])),
-      if(pending!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('INCOMING FILE',style:TextStyle(color:teal,fontWeight:FontWeight.bold)),const SizedBox(height:8),Text(pending.name,style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(sizeText(pending.size)+' • From '+controller.peer),const SizedBox(height:12),Wrap(spacing:8,children:[FilledButton(onPressed:()=>_run(controller.accept),child:const Text('Accept & save')),OutlinedButton(onPressed:()=>_run(controller.reject),child:const Text('Reject'))])])),
-      if(t!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(t.finalizing?'SAVING VERIFIED FILE':t.direction=='send'?'SENDING':'RECEIVING',style:const TextStyle(color:teal)),Text(t.name,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:9),LinearProgressIndicator(value:t.progress),const SizedBox(height:8),Text(sizeText(t.done)+' / '+sizeText(t.size)+' • '+t.speed),TextButton.icon(onPressed:t.finalizing?null:()=>_run(controller.cancel),icon:const Icon(Icons.close),label:Text(t.finalizing?'Saving…':'Cancel transfer'))])),
-      if(controller.detail.isNotEmpty)panel(child:Row(children:[const Icon(Icons.info_outline,color:teal),const SizedBox(width:10),Expanded(child:Text(controller.detail))])),
+      if(pending!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('INCOMING FILE',style:TextStyle(color:teal,fontWeight:FontWeight.bold)),SizedBox(height:8),Text(pending.name,style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(sizeText(pending.size)+' • From '+controller.peer),SizedBox(height:12),Wrap(spacing:8,children:[FilledButton(onPressed:controller.receiveFolderBusy||_incomingReview?null:_acceptIncoming,child:Text('Accept & save')),OutlinedButton(onPressed:()=>_run(controller.reject),child:Text('Reject'))])])),
+      if(t!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(t.finalizing?'SAVING VERIFIED FILE':t.direction=='send'?'SENDING':'RECEIVING',style:TextStyle(color:teal)),Text(t.name,style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),SizedBox(height:9),LinearProgressIndicator(value:t.progress),SizedBox(height:8),Text(sizeText(t.done)+' / '+sizeText(t.size)+' • '+t.speed),TextButton.icon(onPressed:t.finalizing?null:()=>_run(controller.cancel),icon:Icon(Icons.close),label:Text(t.finalizing?'Saving…':'Cancel transfer'))])),
+      if(controller.detail.isNotEmpty)panel(child:Row(children:[Icon(Icons.info_outline,color:teal),SizedBox(width:10),Expanded(child:Text(controller.detail))])),
     ]);
   }
   Widget _history()=>ListView(padding:const EdgeInsets.all(16),children:[
     Row(children:[const Expanded(child:Text('Transfer history',style:TextStyle(fontWeight:FontWeight.bold,fontSize:23))),const SizedBox(width:8),OutlinedButton(onPressed:controller.history.isEmpty?null:()async{final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Clear history?'),content:const Text('This only clears metadata. Saved files are not deleted.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Clear'))]));if(ok==true)controller.clearHistory();},child:const Text('Clear'))]),
     const SizedBox(height:14),
-    if(controller.history.isEmpty)const Center(child:Padding(padding:EdgeInsets.all(30),child:Text('No transfers yet.',style:TextStyle(color:Colors.white60)))),
-    for(final h in controller.history)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Icon(h.direction=='send'?Icons.upload:Icons.download,color:teal),const SizedBox(width:10),Expanded(child:Text(h.name,style:const TextStyle(fontWeight:FontWeight.bold))),Text(h.status,style:TextStyle(color:h.status=='Verified'?teal:Colors.orangeAccent))]),Text(sizeText(h.size)+' • '+h.peer),if(h.location.isNotEmpty)Text(h.location,style:const TextStyle(color:Colors.white60)),if(h.privatePath!=null)TextButton.icon(onPressed:()=>_run(()=>controller.exportHistory(h)),icon:const Icon(Icons.download),label:const Text('Export to Downloads'))])),
-    if(controller.detail.isNotEmpty)Text(controller.detail,style:const TextStyle(color:Colors.white60)),
+    if(controller.history.isEmpty)Center(child:Padding(padding:EdgeInsets.all(30),child:Text('No transfers yet.',style:TextStyle(color:palette.muted)))),
+    for(final h in controller.history)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Icon(h.direction=='send'?Icons.upload:Icons.download,color:teal),SizedBox(width:10),Expanded(child:Text(h.name,style:TextStyle(fontWeight:FontWeight.bold))),Text(h.status,style:TextStyle(color:h.status=='Verified'?palette.success:palette.warning))]),Text(sizeText(h.size)+' • '+h.peer),if(h.location.isNotEmpty)Text(h.location,style:TextStyle(color:palette.muted)),if(h.privatePath!=null)TextButton.icon(onPressed:()=>_run(()=>controller.exportHistory(h)),icon:Icon(Icons.download),label:Text('Export to Downloads'))])),
+    if(controller.detail.isNotEmpty)Text(controller.detail,style:TextStyle(color:palette.muted)),
   ]);
   Future<void> _showNotices() async {
     String notices;
@@ -200,7 +223,7 @@ SOFTWARE.
 '''))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
   }
   Widget _creditLink(String label,String url)=>Padding(padding:const EdgeInsets.only(top:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    Text(label,style:const TextStyle(color:teal,fontSize:12)),
+    Text(label,style:TextStyle(color:teal,fontSize:12)),
     Row(children:[Expanded(child:SelectableText(url)),IconButton(tooltip:'Copy $label',icon:const Icon(Icons.copy),onPressed:()async{await Clipboard.setData(ClipboardData(text:url));if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$label copied')));})]),
   ]));
   Widget _credits()=>ListView(padding:const EdgeInsets.all(16),children:[
@@ -208,37 +231,81 @@ SOFTWARE.
     panel(child:Column(children:[
       Image.asset('assets/cassette-logo.png',width:72,height:72),const SizedBox(height:12),
       const Text('CassetteDrop',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
-      const Text('Version 0.1.5 • Native Android',style:TextStyle(color:Colors.white60)),
+      Text('Version 0.1.6 • Native Android',style:TextStyle(color:palette.muted)),
       const SizedBox(height:8),const Text('© 2026 Bhopendra Singh Gautam',textAlign:TextAlign.center),
-      const Text('Encrypted device-to-device transfers',textAlign:TextAlign.center,style:TextStyle(fontWeight:FontWeight.w700,color:teal)),
+      Text('Encrypted device-to-device transfers',textAlign:TextAlign.center,style:TextStyle(fontWeight:FontWeight.w700,color:teal)),
       const Text('Transferred files are not uploaded to CassetteDrop servers.',textAlign:TextAlign.center),
-      const Text('Open-source project • MIT license',style:TextStyle(color:teal)),
+      Text('Open-source project • MIT license',style:TextStyle(color:teal)),
       _creditLink('Website','https://cassettedrop.vercel.app/'),
       _creditLink('Source code','https://github.com/bsgautam/cassettedrop'),
     ])),
-    panel(child:const Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('CONNECTION & FILE LIMITS',style:TextStyle(color:teal)),SizedBox(height:8),Text('Files travel directly over an encrypted WebRTC data channel. Each file is checked with a SHA-256 integrity chain before saving. Native preview limit: 2 GiB per file. No server stores files. Quick Pair grants auto-save only to the verified peer for this session. Auto-save is capped at 4 GiB and 64 files per session, then review is required.')])),
-    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:const Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.5',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:const Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:const Text('Third-party notices'))])),
-    const Text('Direct peer-to-peer design • Keep both apps open and on the same Wi-Fi for Quick Pair. No relay or file server is used.',style:TextStyle(color:Colors.white60,fontSize:12)),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('CONNECTION & FILE LIMITS',style:TextStyle(color:teal)),SizedBox(height:8),Text('Files travel directly over an encrypted WebRTC data channel. Each file is checked with a SHA-256 integrity chain before saving. Native preview limit: 2 GiB per file. No server stores files. Quick Pair grants auto-save only to the verified peer for this session. Auto-save is capped at 4 GiB and 64 files per session, then review is required.')])),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('PRIVACY',style:TextStyle(color:teal)),const SizedBox(height:8),
+      const Text('Files move directly between paired devices. CassetteDrop does not upload transferred files to its own server. Quick Pair uses the same local network; legacy manual WebRTC code uses Google STUN to discover network addresses.'),
+      const SizedBox(height:8),
+      const Text('Your device name, appearance settings and local folder selection and transfer history (file names, size, peer name, direction, time, result and save location) stay on the device. Optional remembered-device credentials are stored in encrypted OS-backed storage. You control future automatic receiving and can Forget device or clear History in the app.'),
+      const SizedBox(height:8),
+      const Text('You choose files through the OS file picker. Received files are saved only after integrity checks. Camera access is requested for Quick Pair scanning. QR images and decoded contents are processed on-device by Google ML Kit; Google may receive SDK diagnostics and usage metrics, including device/app information, installation identifiers, performance, scan session identifiers, auto-zoom changes and barcode bounding-box metadata.'),
+      _creditLink('ML Kit privacy terms','https://developers.google.com/ml-kit/terms'),
+      _creditLink('ML Kit data disclosure','https://developers.google.com/ml-kit/android-data-disclosure'),
+      _creditLink('Google Privacy Policy','https://policies.google.com/privacy'),
+      _creditLink('CassetteDrop privacy notice (website)','https://cassettedrop.vercel.app/privacy/'),
+    ])),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.6',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:Text('Third-party notices'))])),
+    Text('Direct peer-to-peer design • Keep both apps open and on the same Wi-Fi for Quick Pair. No relay or file server is used.',style:TextStyle(color:palette.muted,fontSize:12)),
   ]);
+  Future<void> _acceptIncoming() async {
+    if(_incomingReview||controller.receiveFolderBusy)return;
+    final offer=controller.pending;
+    if(offer==null)return;
+    setState(()=>_incomingReview=true);
+    try{
+      final folder=await controller.refreshReceiveFolder();
+      if(!mounted||!identical(offer,controller.pending))return;
+      if(folder.selected&&folder.valid&&folder.unknownDestination){
+        final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Confirm custom folder'),content:Text('Save '+offer.name+' ('+sizeText(offer.size)+') to '+folder.location+'? Free space or file size capability cannot be confirmed. The app checks the file and may keep a verified private recovery copy if export fails. This approval is only for this file.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Accept & save'))]));
+        if(yes!=true||!mounted||!identical(offer,controller.pending))return;
+        await _run(()=>controller.accept(confirmedOfferId:offer.id,confirmedFolderGeneration:folder.generation));
+      }else{await _run(controller.accept);}
+    }finally{if(mounted)setState(()=>_incomingReview=false);}
+  }
+  Widget _receiveLocationPanel(){
+    final folder=controller.receiveFolder,canChange=controller.canChangeReceiveFolder;
+    return panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('SAVE LOCATION',style:TextStyle(color:teal)),const SizedBox(height:8),
+      Text(!folder.valid?folder.location:!folder.selected&&!controller.exportToDownloads?'App-private storage':folder.location,style:const TextStyle(fontWeight:FontWeight.w600)),
+      if(!folder.valid)Text('Choose again or explicitly reset to Downloads.',style:TextStyle(color:palette.warning)),
+      if(folder.selected&&folder.valid&&folder.unknownDestination)Text('Custom folder capacity cannot be verified; each file needs your approval.',style:TextStyle(color:palette.muted)),
+      const SizedBox(height:8),
+      Wrap(spacing:8,runSpacing:8,children:[
+        FilledButton.icon(onPressed:canChange?()=>_run(()=>controller.changeReceiveFolder()):null,icon:const Icon(Icons.folder_open),label:const Text('Choose folder')),
+        OutlinedButton(onPressed:canChange?()=>_run(()=>controller.changeReceiveFolder(reset:true)):null,child:const Text('Reset to Downloads')),
+      ]),
+      if(!folder.selected&&folder.valid)SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Save to Downloads by default'),subtitle:const Text('Turn off to keep files in app-private storage.'),value:controller.exportToDownloads,onChanged:canChange?(v)=>setState(()=>controller.exportToDownloads=v):null),
+      const SizedBox(height:6),Text('A failed custom-folder export is not a completed transfer. A verified private recovery copy may be retained instead and shown in History. No automatic save to another public folder.',style:TextStyle(color:palette.muted,fontSize:12)),
+    ]));
+  }
   Widget _settings()=>ListView(padding:const EdgeInsets.all(16),children:[
     const Text('Settings',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),const SizedBox(height:16),
-    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('DEVICE IDENTITY',style:TextStyle(color:teal)),const SizedBox(height:10),TextField(controller:device,maxLength:50,decoration:const InputDecoration(labelText:'Device name'),onSubmitted:controller.setName),FilledButton(onPressed:(){controller.setName(device.text);FocusManager.instance.primaryFocus?.unfocus();},child:const Text('Save name'))])),
+    panel(child:const AppearancePanel()),
+    _receiveLocationPanel(),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('DEVICE IDENTITY',style:TextStyle(color:teal)),SizedBox(height:10),TextField(controller:device,maxLength:50,decoration:const InputDecoration(labelText:'Device name'),onSubmitted:controller.setName),FilledButton(onPressed:(){controller.setName(device.text);FocusManager.instance.primaryFocus?.unfocus();},child:Text('Save name'))])),
     panel(child:Column(children:[
-      SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Save to Downloads'),subtitle:const Text('When supported, save verified incoming files to Downloads. Otherwise keep a private copy.'),value:controller.exportToDownloads,onChanged:(v)=>setState(()=>controller.exportToDownloads=v)),
       SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Transfer notifications'),subtitle:const Text('Privacy-safe incoming and complete alerts. Permission is requested only when enabled.'),value:controller.notifications,onChanged:(v)=>_run(()=>controller.setNotifications(v))),
     ])),
     panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      const Text('CONNECTION DIAGNOSTICS',style:TextStyle(color:teal)),const SizedBox(height:8),
+      Text('CONNECTION DIAGNOSTICS',style:TextStyle(color:teal)),const SizedBox(height:8),
       Text(controller.connectionDiagnosticsStatus,style:const TextStyle(fontWeight:FontWeight.w600)),
-      const Text('Local session stages only. No device names, IPs, pairing codes, file names or secrets. Nothing is sent automatically.',style:TextStyle(color:Colors.white60,fontSize:12)),
+      Text('Local session stages only. No device names, IPs, pairing codes, file names or secrets. Nothing is sent automatically.',style:TextStyle(color:palette.muted,fontSize:12)),
       const SizedBox(height:8),OutlinedButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:controller.copyableConnectionDiagnostics()));if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Connection diagnostics copied')));},icon:const Icon(Icons.copy),label:const Text('Copy connection diagnostics')),
     ])),
     panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      const Text('REMEMBERED DEVICE',style:TextStyle(color:teal)),
+      Text('REMEMBERED DEVICE',style:TextStyle(color:teal)),
       const SizedBox(height:8),
       Text(controller.rememberedPeerName??'No remembered device'),
-      if(controller.rememberedPeerName!=null)Text(controller.rememberedAutoReceive?'Future auto-receive allowed':'Future incoming files require approval.',style:const TextStyle(color:Colors.white60)),
-      if(controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:6),child:Text(controller.rememberStatus,style:const TextStyle(color:Colors.white60,fontSize:12))),
+      if(controller.rememberedPeerName!=null)Text(controller.rememberedAutoReceive?'Future auto-receive allowed':'Future incoming files require approval.',style:TextStyle(color:palette.muted)),
+      if(controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:6),child:Text(controller.rememberStatus,style:TextStyle(color:palette.muted,fontSize:12))),
       const SizedBox(height:8),
       if(controller.rememberedPeerName!=null)Wrap(spacing:8,runSpacing:6,children:[
         OutlinedButton(onPressed:controller.canRequestRememberedReconnect&&!controller.rememberedDiscoveryRunning?()=>_run(controller.requestRememberedReconnect):null,child:const Text('Reconnect remembered device')),
@@ -284,6 +351,20 @@ class _ScanPageState extends State<ScanPage>{
     Padding(padding:const EdgeInsets.only(bottom:12),child:OutlinedButton.icon(onPressed:()=>Navigator.of(context).pop(),icon:const Icon(Icons.arrow_back),label:const Text('Back to Share'))),
   ])));
 }
+/// A tiny brand-only intro. The app is visible and interactive on its first
+/// frame; the animation never gates startup or a network operation.
+class StartupCassetteLogo extends StatelessWidget {
+  final Animation<double> progress;final double size;
+  const StartupCassetteLogo({super.key,required this.progress,required this.size});
+  @override Widget build(BuildContext context)=>AnimatedBuilder(
+    animation:progress,
+    child:Image.asset('assets/cassette-logo.png',width:size,height:size),
+    builder:(context,child){
+      final t=MediaQuery.disableAnimationsOf(context)?1.0:Curves.easeOut.transform(progress.value);
+      return Opacity(opacity:.84+.16*t,child:Transform.scale(scale:.97+.03*t,child:child));
+    },
+  );
+}
 /// Only the cassette paint surface ticks. Layout and peer controls never
 /// rebuild on the animation frame. Reduced-motion preference stops the ticker.
 class CassetteDeck extends StatefulWidget{
@@ -300,27 +381,27 @@ class _CassetteDeckState extends State<CassetteDeck> with SingleTickerProviderSt
   }
   @override void didChangeDependencies(){super.didChangeDependencies();_reduceMotion=MediaQuery.disableAnimationsOf(context);_sync();}
   @override void didUpdateWidget(covariant CassetteDeck oldWidget){super.didUpdateWidget(oldWidget);_sync();}
-  @override Widget build(BuildContext context)=>Semantics(label:widget.percent==null?'Cassette illustration':'File transfer progress',value:widget.percent==null?null:'${widget.percent}%',child:RepaintBoundary(child:CustomPaint(painter:CassettePainter(active:widget.active,turns:_turns,percent:widget.percent))));
+  @override Widget build(BuildContext context)=>Semantics(label:widget.percent==null?'Cassette illustration':'File transfer progress',value:widget.percent==null?null:'${widget.percent}%',child:RepaintBoundary(child:CustomPaint(painter:CassettePainter(active:widget.active,turns:_turns,percent:widget.percent,palette:CassettePalette.of(context)))));
   @override void dispose(){_turns.dispose();super.dispose();}
 }
 class CassettePainter extends CustomPainter{
-  final bool active;final Animation<double> turns;final int? percent;
-  CassettePainter({required this.active,required this.turns,this.percent}):super(repaint:turns);
+  final bool active;final Animation<double> turns;final int? percent;final CassettePalette palette;
+  CassettePainter({required this.active,required this.turns,this.percent,CassettePalette? palette}):palette=palette??CassettePalette.forTheme(Brightness.dark,cassetteDefaultAccent),super(repaint:turns);
   @override void paint(Canvas c,Size s){
-    final p=Paint()..color=const Color(0xff234258);final r=RRect.fromRectAndRadius(Rect.fromLTWH(10,12,s.width-20,s.height-24),const Radius.circular(17));c.drawRRect(r,p);
-    p.color=percent==null?teal:const Color(0xff476b81);p.style=PaintingStyle.stroke;p.strokeWidth=2;c.drawRRect(r,p);
-    if(percent!=null&&percent!>0){final outline=Path()..addRRect(r);final metric=outline.computeMetrics().first;p.color=teal;p.strokeCap=StrokeCap.round;c.drawPath(metric.extractPath(0,metric.length*(percent!.clamp(0,100)/100)),p);}
+    final p=Paint()..color=palette.tapeBody;final r=RRect.fromRectAndRadius(Rect.fromLTWH(10,12,s.width-20,s.height-24),const Radius.circular(17));c.drawRRect(r,p);
+    p.color=percent==null?palette.accent:palette.tapeTrack;p.style=PaintingStyle.stroke;p.strokeWidth=2;c.drawRRect(r,p);
+    if(percent!=null&&percent!>0){final outline=Path()..addRRect(r);final metric=outline.computeMetrics().first;p.color=palette.accent;p.strokeCap=StrokeCap.round;c.drawPath(metric.extractPath(0,metric.length*(percent!.clamp(0,100)/100)),p);}
     p.style=PaintingStyle.fill;
-    p.color=const Color(0xff0b1c2a);c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(35,35,s.width-70,53),const Radius.circular(7)),p);
+    p.color=palette.tapeWindow;c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(35,35,s.width-70,53),const Radius.circular(7)),p);
     final y=61.5;for(final x in [s.width*.32,s.width*.68]){
-      p.color=teal;c.drawCircle(Offset(x,y),18,p);p.color=dark;c.drawCircle(Offset(x,y),9,p);p.color=surface;c.drawCircle(Offset(x,y),4,p);
+      p.color=palette.accent;c.drawCircle(Offset(x,y),18,p);p.color=palette.accentInk;c.drawCircle(Offset(x,y),9,p);p.color=palette.surface;c.drawCircle(Offset(x,y),4,p);
       c.save();c.translate(x,y);c.rotate((x<s.width/2?1:-1)*turns.value*math.pi*2);
-      p.color=dark;p.strokeWidth=2;p.strokeCap=StrokeCap.round;
+      p.color=palette.accentInk;p.strokeWidth=2;p.strokeCap=StrokeCap.round;
       for(var k=0;k<6;k++){final a=k*math.pi/3;p.strokeWidth=k==0?3:2;c.drawLine(Offset(math.cos(a)*(k==0?9:10),math.sin(a)*(k==0?9:10)),Offset(math.cos(a)*16,math.sin(a)*16),p);}c.restore();
     }
-    p.color=active||percent==100?teal:const Color(0xff476b81);c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(65,94,s.width-130,13),const Radius.circular(3)),p);
-    if(percent!=null){final text=TextPainter(text:TextSpan(text:'$percent%',style:TextStyle(color:active||percent==100?dark:Colors.white,fontWeight:FontWeight.w800,fontSize:11)),textDirection:TextDirection.ltr)..layout();text.paint(c,Offset((s.width-text.width)/2,94+(13-text.height)/2));text.dispose();}
+    p.color=active||percent==100?palette.accent:palette.tapeTrack;c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(65,94,s.width-130,13),const Radius.circular(3)),p);
+    if(percent!=null){final text=TextPainter(text:TextSpan(text:'$percent%',style:TextStyle(color:active||percent==100?palette.accentInk:palette.tapeInk,fontWeight:FontWeight.w800,fontSize:11)),textDirection:TextDirection.ltr)..layout();text.paint(c,Offset((s.width-text.width)/2,94+(13-text.height)/2));text.dispose();}
   }
-  @override bool shouldRepaint(CassettePainter old)=>old.active!=active||old.turns!=turns||old.percent!=percent;
+  @override bool shouldRepaint(CassettePainter old)=>old.active!=active||old.turns!=turns||old.percent!=percent||old.palette!=palette;
 }
 

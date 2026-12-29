@@ -33,6 +33,78 @@ function CheckPE([string]$Path,[int]$ExpectedMachine=0){
     if($ExpectedMachine -and $m -ne $ExpectedMachine){throw "Unexpected PE machine $m in $Path"}
   }finally{$b.Dispose();$f.Dispose()}
 }
+# Review-only native boundary gates. Compile exact headers using the same official
+# hosted VS C++ toolchain as the Flutter build. No installer/source mutation.
+function Invoke-NativeReviewProcess([string]$File,[string[]]$Arguments,[string]$Work,[string]$Tag,[int]$TimeoutMs,[string]$Marker=''){
+  $stdout=Join-Path $Work "$Tag.stdout.txt"
+  $stderr=Join-Path $Work "$Tag.stderr.txt"
+  $launch=@{FilePath=$File;WorkingDirectory=$Work;RedirectStandardOutput=$stdout;RedirectStandardError=$stderr;PassThru=$true}
+  if($Arguments.Count -gt 0){$launch.ArgumentList=$Arguments}
+  $p=Start-Process @launch
+  $timedOut=$false
+  try {
+    if(!$p.WaitForExit($TimeoutMs)){
+      $timedOut=$true
+      try{$p.Kill($true)}catch{if(!$p.HasExited){$p.Kill()}}
+      if(!$p.WaitForExit(5000)){throw "Unable to terminate native review process $Tag"}
+    }
+    $p.Refresh()
+    $log=Get-Content -LiteralPath $stdout -Raw
+    if($log){Write-Host $log}
+    $errors=Get-Content -LiteralPath $stderr -Raw
+    if($errors){Write-Host $errors}
+    if($timedOut){throw "Native review process $Tag timed out"}
+    if($p.ExitCode -ne 0){throw "Native review process $Tag failed: $($p.ExitCode)"}
+    if($Marker -and !(($log -split '\r?\n') -contains $Marker)){throw "Native review process $Tag did not emit verified pass marker"}
+  }finally{$p.Dispose()}
+}
+function Run-NativeBoundaryReviews {
+  if($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP){throw 'Native boundary reviews require disposable GitHub hosted Windows runner'}
+  $pf86=[Environment]::GetFolderPath('ProgramFilesX86')
+  $locator=Join-Path $pf86 'Microsoft Visual Studio\Installer\vswhere.exe'
+  if(!(Test-Path -LiteralPath $locator)){throw 'Official VS toolchain locator missing'}
+  $installation=@(& $locator -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) | Select-Object -First 1
+  if($LASTEXITCODE -ne 0 -or !$installation){throw 'VS C++ x64 tools unavailable'}
+  $dev=Join-Path $installation.Trim() 'Common7\Tools\VsDevCmd.bat'
+  if(!(Test-Path -LiteralPath $dev)){throw 'VS x64 setup command missing'}
+  $review=Join-Path $SourceRoot 'future-mini-mode'
+  $mini=Join-Path $review 'mini_native_test.cpp'
+  $folder=Join-Path $review 'folder_native_test.cpp'
+  foreach($sourceFile in @($mini,$folder)){if(!(Test-Path -LiteralPath $sourceFile)){throw "Native boundary review missing: $sourceFile"}}
+  $work=Join-Path $env:RUNNER_TEMP ("cassettedrop-native-review-"+[guid]::NewGuid().ToString('N'))
+  $temp=Join-Path $work 'isolated-temp'
+  New-Item -ItemType Directory -Path $work,$temp | Out-Null
+  # Only literal existing paths inserted into the disposable batch file;
+  # fail closed on command metacharacters that could alter the script.
+  foreach($path in @($dev,$mini,$folder,$work)){if($path -match '[^\x20-\x7e]|[%"!\r\n]'){throw 'Unexpected unsafe native review path'}}
+  $batch=@"
+@echo off
+call "$dev" -arch=x64 -host_arch=x64
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DNOMINMAX "$mini" /Fe:mini-review.exe /Fo:mini-review.obj /link user32.lib dwmapi.lib
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DNOMINMAX "$folder" /Fe:folder-review.exe /Fo:folder-review.obj /link shell32.lib ole32.lib advapi32.lib
+if errorlevel 1 exit /b 1
+exit /b 0
+"@
+  [IO.File]::WriteAllText((Join-Path $work 'compile-native-review.cmd'),$batch,[Text.ASCIIEncoding]::new())
+  Invoke-NativeReviewProcess $env:ComSpec @('/d','/c','compile-native-review.cmd') $work 'compile' 120000
+  $miniExe=Join-Path $work 'mini-review.exe'
+  $folderExe=Join-Path $work 'folder-review.exe'
+  CheckPE $miniExe 0x8664
+  CheckPE $folderExe 0x8664
+  # Only the folder fixture child inherits this fresh private scratch path.
+  $oldTemp=$env:TEMP;$oldTmp=$env:TMP;$oldReview=$env:CASSETTEDROP_REVIEW_TEMP
+  try {
+    $env:TEMP=$temp;$env:TMP=$temp;$env:CASSETTEDROP_REVIEW_TEMP=$temp
+    Invoke-NativeReviewProcess $folderExe @() $work 'folder' 30000 'FOLDER_NATIVE_REVIEW_PASS'
+  }finally{
+    $env:TEMP=$oldTemp;$env:TMP=$oldTmp;$env:CASSETTEDROP_REVIEW_TEMP=$oldReview
+  }
+  # Interactive desktop availability is a requirement, not a silent skip.
+  Invoke-NativeReviewProcess $miniExe @() $work 'mini' 30000 'MINI_NATIVE_REVIEW_PASS'
+}
+Run-NativeBoundaryReviews
 RunFlutter --version
 # Flutter Windows compilation below validates the required Windows SDK; skip unrelated Android doctor checks.
 RunFlutter create --platforms=windows --org=com.cassettedrop --project-name=mobile --no-pub $ProjectDirectory

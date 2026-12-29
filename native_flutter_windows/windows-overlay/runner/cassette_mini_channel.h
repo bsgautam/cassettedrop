@@ -1,0 +1,109 @@
+// Flutter Windows platform-thread adapter for one owning HWND. Separate from
+// native_files folder/notification channel. Future-only until native QA.
+#pragma once
+#include "cassette_mini_window.h"
+#include <flutter/binary_messenger.h>
+#include <flutter/encodable_value.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <memory>
+#include <utility>
+
+namespace cassette_mini {
+using Value=flutter::EncodableValue;
+using Map=flutter::EncodableMap;
+using Result=flutter::MethodResult<Value>;
+using Call=flutter::MethodCall<Value>;
+class MiniWindowChannel : public std::enable_shared_from_this<MiniWindowChannel> {
+ public:
+ static std::shared_ptr<MiniWindowChannel> Create(flutter::BinaryMessenger* messenger,HWND owner){
+  auto self=std::shared_ptr<MiniWindowChannel>(new MiniWindowChannel(messenger,owner));
+  std::weak_ptr<MiniWindowChannel> weak=self;
+  self->channel_->SetMethodCallHandler([weak](const Call& call,std::unique_ptr<Result> result){
+    if(auto p=weak.lock())p->CallMethod(call,std::move(result));
+    else result->Success(Value(false));
+  });
+  return self;
+ }
+ ~MiniWindowChannel(){Close();}
+ MiniWindowChannel(const MiniWindowChannel&)=delete;
+ MiniWindowChannel& operator=(const MiniWindowChannel&)=delete;
+ // Early intercept prevents normal min sizing/WM_CLOSE from overriding mini.
+ bool PreMessage(UINT message,WPARAM wp,LPARAM lp) noexcept {
+  if(closed_)return false;
+  try{
+   if(message==WM_ENDSESSION&&wp){shutting_down_=true;return false;}
+   if(message==WM_GETMINMAXINFO)return mini_.MinMax(lp);
+   const bool restore_command=message==WM_CLOSE||
+       (message==WM_KEYDOWN&&wp==VK_ESCAPE&&Foreground(owner_))||
+       (message==WM_SYSCOMMAND&&(wp&0xfff0)==SC_MAXIMIZE);
+   if(!shutting_down_&&mini_.needs_restore()&&restore_command){
+    if(mini_.Restore(true))Event("restored");
+    else Event("recoveryRequired");
+    return true; // Keep existing transfer and window alive; next Close normal.
+   }
+   if(mini_.active()&&message==WM_SYSCOMMAND&&(wp&0xfff0)==SC_SIZE)return true;
+  }catch(...){return false;}
+  return false;
+ }
+ // Flutter must still receive DPI and activation/window-size messages. The
+ // caller invokes this AFTER HandleTopLevelWindowProc, before Win32Window base,
+ // irrespective of its optional result. Only mini WM_DPICHANGED is consumed.
+ bool PostFlutterMessage(UINT message,WPARAM wp,LPARAM lp) noexcept {
+  if(closed_)return false;
+  try{
+   if(message==WM_DPICHANGED&&mini_.active()){
+    const bool was=mini_.active();
+    const bool consumed=mini_.DpiChanged(wp,lp);
+    if(was&&!mini_.active())Event("restored");
+    return consumed;
+   }
+   if(message==WM_DISPLAYCHANGE||message==WM_SETTINGCHANGE){
+    if(mini_.EnvironmentChanged(true))Event("restored");
+   }else if(message==WM_WINDOWPOSCHANGED||(message==WM_SIZE&&wp==SIZE_RESTORED)){
+    if(mini_.EnvironmentChanged(false))Event("restored");
+   }else if(message==WM_ACTIVATE){
+    // Deferred original maximized state can be restored only when user has
+    // actually brought the normal window forward; no new Dart state transition.
+    mini_.Activated(wp);
+   }
+  }catch(...){return false;}
+  return false;
+ }
+ void Close() noexcept {
+  if(closed_)return;closed_=true;
+  if(channel_)channel_->SetMethodCallHandler(nullptr);
+  mini_.Shutdown();channel_.reset();
+ }
+ private:
+ MiniWindowChannel(flutter::BinaryMessenger* messenger,HWND owner):owner_(owner),mini_(owner),
+  channel_(std::make_unique<flutter::MethodChannel<Value>>(messenger,"in.cassettedrop/mini_window",
+    &flutter::StandardMethodCodec::GetInstance())){}
+ HWND owner_;
+ MiniWindow mini_;
+ std::unique_ptr<flutter::MethodChannel<Value>> channel_;
+ bool closed_=false,shutting_down_=false;
+ void Event(const char* method){
+  if(!closed_&&channel_)channel_->InvokeMethod(method,nullptr);
+ }
+ static bool Arg(const Call&call,const char* name,bool* output){
+  const auto* map=std::get_if<Map>(call.arguments());if(!map)return false;
+  auto item=map->find(Value(name));if(item==map->end())return false;
+  const auto* v=std::get_if<bool>(&item->second);if(!v)return false;
+  *output=*v;return true;
+ }
+ void CallMethod(const Call& call,std::unique_ptr<Result> result){
+  bool ok=false;
+  if(closed_){result->Success(Value(false));return;}
+  try{
+   const auto& method=call.method_name();
+   if(method=="enter"){ok=mini_.Enter();}
+   else if(method=="restore"){bool user=false;ok=Arg(call,"userInitiated",&user)&&mini_.Restore(user);}
+   else if(method=="setPinned"){bool pin=false;ok=Arg(call,"pinned",&pin)&&mini_.Pin(pin);}
+   else {result->NotImplemented();return;}
+   if(!ok&&mini_.needs_restore()&&(method=="restore"||method=="enter"))Event("recoveryRequired");
+  }catch(...){ok=false;}
+  if(!closed_)result->Success(Value(ok));
+ }
+};
+} // namespace cassette_mini
