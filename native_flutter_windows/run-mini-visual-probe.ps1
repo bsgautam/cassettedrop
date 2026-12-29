@@ -89,57 +89,7 @@ public static class MiniVisualNative{
   while(!(Test-Path -LiteralPath $ready) -and $deadline.ElapsedMilliseconds -lt 15000){
     if($proc.HasExited){
       $failure=if(Test-Path -LiteralPath $stage){(Get-Content -LiteralPath $stage -Raw).Trim()}else{'unknown'}
-      if($failure -notmatch '^[a-z_]{1,60}  [MiniVisualNative]::GetWindowThreadProcessId($hwnd,[ref]$owner)|Out-Null
-  if($owner -ne $proc.Id){throw 'Refuse screenshot of HWND not owned by review fixture'}
-  $rect=[MiniVisualNative+RECT]::new()
-  if(![MiniVisualNative]::GetWindowRect($hwnd,[ref]$rect)){throw 'Mini native bounds unavailable'}
-  $w=$rect.R-$rect.L;$h=$rect.B-$rect.T;$dpi=[MiniVisualNative]::GetDpiForWindow($hwnd)
-  if(!$dpi -or $w -lt 150 -or $h -lt 70 -or [math]::Abs($h-$w*96/202) -gt 3){throw 'Mini physical size/aspect does not match actual cassette'}
-  if(![MiniVisualNative]::RegionObserved($hwnd,$w,$h)){throw 'Real native cassette corner clipping absent'}
-  # Own a separate background sentinel, not screenshot of arbitrary desktop.
-  $sentinel=[Windows.Forms.Form]::new()
-  $sentinel.FormBorderStyle=[Windows.Forms.FormBorderStyle]::None
-  $sentinel.StartPosition=[Windows.Forms.FormStartPosition]::Manual
-  $sentinel.ShowInTaskbar=$false
-  $sentinel.BackColor=[Drawing.Color]::FromArgb(240,0,225)
-  $sentinel.SetBounds($rect.L,$rect.T,$w,$h)
-  $sentinel.Show()
-  [Windows.Forms.Application]::DoEvents()
-  # Test-only foreground arrangement. Production never calls this.
-  if(![MiniVisualNative]::SetForegroundWindow($hwnd)){throw 'Interactive foreground unavailable for own fixture'}
-  if(![MiniVisualNative]::SetWindowPos($sentinel.Handle,$hwnd,$rect.L,$rect.T,$w,$h,0x50)){throw 'Cannot place owned visual sentinel behind Mini'}
-  [Windows.Forms.Application]::DoEvents()
-  Start-Sleep -Milliseconds 500
-  [Windows.Forms.Application]::DoEvents()
-  if([MiniVisualNative]::GetForegroundWindow() -ne $hwnd){throw 'Fixture not foreground; refuse capture'}
-  if(![MiniVisualNative]::IsRootAt($hwnd,$rect.L+[int]($w/2),$rect.T+[int]($h/2))){throw 'Mini center obstructed'}
-  foreach($x in @(($rect.L+1),($rect.R-2))){foreach($y in @(($rect.T+1),($rect.B-2))){
-   if(![MiniVisualNative]::IsRootAt($sentinel.Handle,$x,$y)){throw 'Outside native region does not reveal exact owned sentinel'}
-  }}
-  $bitmap=[Drawing.Bitmap]::new($w,$h,[Drawing.Imaging.PixelFormat]::Format32bppArgb)
-  $graphics=[Drawing.Graphics]::FromImage($bitmap)
-  $graphics.CopyFromScreen($rect.L,$rect.T,0,0,$bitmap.Size,[Drawing.CopyPixelOperation]::SourceCopy)
-  function IsSentinel([Drawing.Color]$p){return ([math]::Abs([int]$p.R-240) -le 4 -and $p.G -le 4 -and [math]::Abs([int]$p.B-225) -le 4)}
-  foreach($x in @(1,($w-2))){foreach($y in @(1,($h-2))){if(!(IsSentinel ($bitmap.GetPixel($x,$y)))){throw 'Captured corners not transparent to owned sentinel'}}}
-  $colors=[Collections.Generic.HashSet[int]]::new()
-  for($ix=2;$ix -lt 10;$ix++){for($iy=2;$iy -lt 8;$iy++){
-   $color=$bitmap.GetPixel([int]($w*$ix/12),[int]($h*$iy/10))
-   if(IsSentinel $color){throw 'Unexpected transparent hole inside cassette'}
-   $colors.Add(($color.R -shr 4)*256+($color.G -shr 4)*16+($color.B -shr 4))|Out-Null
-  }}
-  if($colors.Count -lt 4){throw 'Mini screenshot appears blank or flat; refuse visual pass'}
-  $bitmap.Save($PngPath,[Drawing.Imaging.ImageFormat]::Png)
-  Write-Host "PASS actual native Mini cassette screenshot: $($w)x$($h)px at $dpi DPI, outside corners reveal owned sentinel, opaque interior/art"
- }finally{if($oldDpi -ne [IntPtr]::Zero){[MiniVisualNative]::SetThreadDpiAwarenessContext($oldDpi)|Out-Null}}
-}finally{
- if($graphics){$graphics.Dispose()}
- if($bitmap){$bitmap.Dispose()}
- if($sentinel){$sentinel.Close();$sentinel.Dispose()}
- if($proc){if(!$proc.HasExited){$proc.Kill();if(!$proc.WaitForExit(5000)){throw 'Mini fixture did not terminate'}};$proc.Dispose()}
- $env:CASSETTEDROP_MINI_VISUAL_READY=$oldReady
- Pop-Location
-}
-){$failure='unknown'}
+      if($failure -notmatch '^[a-z_]{1,60}$'){$failure='unknown'}
       throw "Mini fixture terminated after normal readiness: exit $($proc.ExitCode), stage $failure"
     }
     Start-Sleep -Milliseconds 100

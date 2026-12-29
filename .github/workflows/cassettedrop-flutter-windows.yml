@@ -15,6 +15,16 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Parse native review PowerShell scripts before SDK download
+        shell: pwsh
+        run: |
+          $root=Join-Path $env:GITHUB_WORKSPACE 'native_flutter_windows'
+          foreach($name in @('build-windows.ps1','run-mini-visual-probe.ps1')){
+            $tokens=$null; $parseErrors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $name),[ref]$tokens,[ref]$parseErrors)|Out-Null
+            if($parseErrors.Count){$parseErrors|Format-List|Out-String|Write-Host;throw "PowerShell syntax invalid: $name"}
+          }
+          Write-Host 'PASS native review PowerShell syntax'
       - name: Verify and install exact official Flutter SDK
         shell: pwsh
         run: |
