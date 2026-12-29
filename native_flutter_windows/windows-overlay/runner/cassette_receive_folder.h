@@ -8,6 +8,7 @@
 #include <shobjidl.h>
 #include <objbase.h>
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <cwctype>
 #include <functional>
@@ -23,6 +24,8 @@ constexpr wchar_t kKey[]=L"Software\\CassetteDrop";
 constexpr wchar_t kValue[]=L"ReceiveFolderV1";
 
 inline void Require(bool v){if(!v)throw std::runtime_error("Selected local folder unavailable or storage operation failed.");}
+// Fixed operation labels and immediate numeric Win32 errors: no paths or peer data.
+inline void RequireWin(bool ok,const char* operation){if(!ok){const auto error=GetLastError();throw std::runtime_error(std::string(operation)+" (Win32 "+std::to_string(error)+")");}}
 struct Handle {
  HANDLE h=INVALID_HANDLE_VALUE;
  explicit Handle(HANDLE v):h(v){}
@@ -185,7 +188,7 @@ inline std::wstring CopyVerified(const Selection&s,const std::wstring&source,con
  auto base=OpenDir(TempBase());Require(ReparseFreePath(source));
  Handle input(CreateFileW(source.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                           FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
- Require(static_cast<bool>(input));auto ii=Info(input.h);
+ RequireWin(static_cast<bool>(input),"Open verified source");auto ii=Info(input.h);
  Require(!(ii.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)));
  auto actual=Dos(input.h),dir=Parent(actual);
  Require(Equal(Leaf(actual),L"incoming.part")&&Leaf(dir).rfind(L"cassettedrop-",0)==0&&Equal(Parent(dir),Dos(base.h))&&
@@ -194,7 +197,7 @@ inline std::wstring CopyVerified(const Selection&s,const std::wstring&source,con
  auto part_path=Join(Dos(dest.h),part);
  Handle output(CreateFileW(part_path.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,0,nullptr,CREATE_NEW,
    FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
- Require(static_cast<bool>(output));Pending cleanup{output.h};
+ RequireWin(static_cast<bool>(output),"Create exclusive destination part");Pending cleanup{output.h};
  // CREATE_NEW never replaces an existing file, and verify actual parent before first write.
  auto oi=Info(output.h);Require(!(oi.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&
    Equal(Parent(Dos(output.h)),Dos(dest.h))&&Equal(Leaf(Dos(output.h)),part));
@@ -202,26 +205,39 @@ inline std::wstring CopyVerified(const Selection&s,const std::wstring&source,con
  while(copied<expected){
   CheckCanceled(canceled);DWORD got=0,written=0;
   const auto want=static_cast<DWORD>((std::min)(static_cast<std::uint64_t>(a.size()),expected-copied));
-  Require(ReadFile(input.h,a.data(),want,&got,nullptr)&&got>0);
-  Require(WriteFile(output.h,a.data(),got,&written,nullptr)&&written==got);copied+=got;
+  RequireWin(ReadFile(input.h,a.data(),want,&got,nullptr)!=FALSE,"Read verified source");Require(got>0);
+  RequireWin(WriteFile(output.h,a.data(),got,&written,nullptr)!=FALSE,"Write destination part");Require(written==got);copied+=got;
  }
- Require(Bytes(input.h)==expected&&Bytes(output.h)==expected&&FlushFileBuffers(output.h)!=FALSE);
- LARGE_INTEGER zero{};Require(SetFilePointerEx(input.h,zero,nullptr,FILE_BEGIN)&&SetFilePointerEx(output.h,zero,nullptr,FILE_BEGIN));
+ Require(Bytes(input.h)==expected&&Bytes(output.h)==expected);RequireWin(FlushFileBuffers(output.h)!=FALSE,"Flush verified destination part");
+ LARGE_INTEGER zero{};RequireWin(SetFilePointerEx(input.h,zero,nullptr,FILE_BEGIN)!=FALSE,"Rewind source");RequireWin(SetFilePointerEx(output.h,zero,nullptr,FILE_BEGIN)!=FALSE,"Rewind destination part");
  copied=0;
  while(copied<expected){
   CheckCanceled(canceled);DWORD got=0,checked=0;
   auto want=static_cast<DWORD>((std::min)(static_cast<std::uint64_t>(a.size()),expected-copied));
-  Require(ReadFile(input.h,a.data(),want,&got,nullptr)&&got>0);
-  Require(ReadFile(output.h,b.data(),got,&checked,nullptr)&&checked==got&&std::memcmp(a.data(),b.data(),got)==0);copied+=got;
+  RequireWin(ReadFile(input.h,a.data(),want,&got,nullptr)!=FALSE,"Read source for verification");Require(got>0);
+  RequireWin(ReadFile(output.h,b.data(),got,&checked,nullptr)!=FALSE,"Read destination part for verification");Require(checked==got&&std::memcmp(a.data(),b.data(),got)==0);copied+=got;
  }
- CheckCanceled(canceled);auto latest=Validate(s);Require(Id(latest.h)==Id(dest.h)&&Equal(Dos(latest.h),Dos(dest.h)));
- // Begin commit is atomic with cancellation in the caller's transfer state. No overwrite.
- Require(begin_commit());
- const auto sz=sizeof(FILE_RENAME_INFO)+leaf.size()*sizeof(wchar_t);
+ CheckCanceled(canceled);auto latest=Validate(s);
+ const auto pinned=Dos(dest.h),verified=Dos(latest.h);
+ Require(Id(latest.h)==Id(dest.h)&&Equal(verified,pinned)&&ReparseFreePath(pinned));
+ Require(Equal(Parent(Dos(output.h)),pinned)&&Equal(Leaf(Dos(output.h)),part));
+ // Win32 FileRenameInfo supports an absolute filename with RootDirectory NULL.
+ // Some systems reject non-null root/relative rename (ERROR_INVALID_PARAMETER).
+ // Both checked destination handles deny delete-sharing and remain pinned;
+ // target is constructed only from their exact verified canonical local path
+ // and generated sanitized leaf. The opened source is the same verified part.
+ // No replacement, no path traversal, and final verification stays mandatory.
+ const auto absolute=Join(verified,leaf);
+ Require(Equal(Parent(absolute),pinned)&&Equal(Leaf(absolute),leaf));
+ const auto sz=offsetof(FILE_RENAME_INFO,FileName)+(absolute.size()+1)*sizeof(wchar_t);
+ Require(sz<=65536);
  std::vector<unsigned char> rename(sz,0);auto info=reinterpret_cast<FILE_RENAME_INFO*>(rename.data());
- info->ReplaceIfExists=FALSE;info->RootDirectory=dest.h;info->FileNameLength=static_cast<DWORD>(leaf.size()*sizeof(wchar_t));
- std::memcpy(info->FileName,leaf.data(),info->FileNameLength);
- Require(SetFileInformationByHandle(output.h,FileRenameInfo,info,static_cast<DWORD>(rename.size()))!=FALSE);
+ info->ReplaceIfExists=FALSE;info->RootDirectory=nullptr;
+ info->FileNameLength=static_cast<DWORD>(absolute.size()*sizeof(wchar_t));
+ std::memcpy(info->FileName,absolute.data(),info->FileNameLength);
+ // Begin commit is atomic with cancellation in the caller's transfer state.
+ Require(begin_commit());
+ RequireWin(SetFileInformationByHandle(output.h,FileRenameInfo,info,static_cast<DWORD>(rename.size()))!=FALSE,"Commit verified file without replacement");
  auto final=Dos(output.h);Require(Equal(Parent(final),Dos(dest.h))&&Equal(Leaf(final),leaf)&&Bytes(output.h)==expected);
  cleanup.committed=true;return final;
 }
