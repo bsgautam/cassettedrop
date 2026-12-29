@@ -79,21 +79,40 @@ jobs:
               --libwebrtc-dir 'C:\cdw-build\libwebrtc' --work-dir 'C:\cdw' `
               --sync-for libwebrtc_win_x64 --commit 45da21b2e48019b9b7c4ef158e73aad7cfb7793e `
               --no-history --keep-out --jobs 4
-            if($LASTEXITCODE){
-              if($env:GITHUB_REF_NAME -ne 'store-webrtc-original-notice-review'){throw 'Reduced review build stopped; inspect uploaded evidence. No release.'}
-              $marker='C:\cdw\_package\review\target-report-complete.json'
-              $license='C:\cdw\_package\review\LICENSE.md'
-              $toolchain='C:\cdw\_package\review\gn-toolchain.json'
-              if(!(Test-Path -LiteralPath $marker) -or !(Test-Path -LiteralPath $license) -or !(Test-Path -LiteralPath $toolchain) -or (Get-Item -LiteralPath $license).Length -lt 1000){throw 'Exact original Windows target notice generation blocked'}
-              $g=Get-Content -LiteralPath $toolchain -Raw | ConvertFrom-Json
+            $reviewExit=$LASTEXITCODE
+            if($env:GITHUB_REF_NAME -eq 'store-webrtc-original-notice-review'){
+              if($reviewExit -ne 77){throw 'Exact original notice-only sentinel exit not observed; review is incomplete.'}
+              $report='C:\cdw\_package\review'
+              $expected=@('source-revisions.json','gn-toolchain.json','DEPS.txt','args.gn','gclient-revinfo.txt','gn-dependency-graph.json','gn-transitive-deps.txt','codec-gate.json','LICENSE.md','WRAPPER-LICENSE.txt','WRAPPER-NOTICE.txt','target-report-complete.json')
+              foreach($name in $expected){
+                $path=Join-Path $report $name
+                if(!(Test-Path -LiteralPath $path -PathType Leaf)){throw "Missing exact target evidence: $name"}
+                $f=Get-Item -LiteralPath $path
+                if($f.Length -le 0 -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Invalid exact target evidence: $name"}
+                $hash=(Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+                if($hash -cnotmatch '^[a-f0-9]{64}$'){throw 'Evidence hash verification failed'}
+              }
+              if((Get-Item -LiteralPath (Join-Path $report 'LICENSE.md')).Length -lt 1000){throw 'Exact target notice too short'}
+              $g=Get-Content -LiteralPath (Join-Path $report 'gn-toolchain.json') -Raw | ConvertFrom-Json
               if($g.depotToolsRevision -ne 'e3c9f56cb18a39d0986507614bcd38d33d5aaeba' -or !$g.pythonBootstrappedInsidePinnedCheckout -or $g.wrapperSha256 -cnotmatch '^[a-f0-9]{64}$' -or [string]::IsNullOrWhiteSpace($g.gnVersion)){throw 'Pinned GN toolchain verification missing'}
               $gnHashes=@($g.gnBinaryHashes.PSObject.Properties | ForEach-Object {$_.Value})
               if(!$gnHashes.Count -or @($gnHashes | Sort-Object -Unique).Count -ne 1 -or $gnHashes[0] -cnotmatch '^[a-f0-9]{64}$'){throw 'Pinned GN binary inventory invalid'}
-              $m=Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
-              if($m.mode -ne 'original' -or $m.noticeGenerated -ne $true -or $m.exactTarget -ne '//libwebrtc:libwebrtc'){throw 'Original target report marker invalid'}
+              $revisions=Get-Content -LiteralPath (Join-Path $report 'source-revisions.json') -Raw | ConvertFrom-Json
+              if($revisions.webrtc -ne '45da21b2e48019b9b7c4ef158e73aad7cfb7793e' -or $revisions.wrapper -ne '584149477d9c9232fc4ea47229d88a69e8201d10' -or $revisions.depot_tools -ne $g.depotToolsRevision){throw 'Original source revisions mismatch'}
+              $m=Get-Content -LiteralPath (Join-Path $report 'target-report-complete.json') -Raw | ConvertFrom-Json
+              if($m.mode -ne 'original' -or $m.noticeGenerated -ne $true -or $m.exactTarget -ne '//libwebrtc:libwebrtc' -or $m.intentionalExitCode -ne 77){throw 'Original target report marker invalid'}
+              $codec=Get-Content -LiteralPath (Join-Path $report 'codec-gate.json') -Raw | ConvertFrom-Json
+              if($codec.target -ne $m.exactTarget){throw 'Codec evidence target mismatch'}
+              $gnArgsText=Get-Content -LiteralPath (Join-Path $report 'args.gn') -Raw
+              foreach($originalArg in @('target_cpu="x64"','ffmpeg_branding="Chrome"','rtc_use_h264=true','rtc_use_h265=true')){
+                $pattern='(?m)(?:^|\s)'+[regex]::Escape($originalArg).Replace('=', '\s*=\s*')+'(?=\s|$)'
+                if($gnArgsText -notmatch $pattern){throw "Original GN argument not preserved: $originalArg"}
+              }
               Write-Host 'Exact original Windows target source report completed; intentional no compiler invocation; rights review pending.'
-            }else{if($env:GITHUB_REF_NAME -eq 'store-webrtc-original-notice-review'){throw 'Original notice-only run must never compile'}}
+            }elseif($reviewExit -ne 0){throw 'Reduced review build stopped; inspect uploaded evidence. No release.'}
           }finally{Pop-Location}
+          # PowerShell Actions otherwise propagates the deliberate native exit 77.
+          exit 0
       - name: Inspect candidate ABI/architecture/imports without executing DLL
         if: github.ref_name == 'store-webrtc-codec-review-preview'
         shell: pwsh
@@ -149,13 +168,47 @@ jobs:
             Set-Content "$report\binary-checksums.txt"
           Get-Content "$report\binary-checksums.txt"
           'Candidate library only; not tested in CassetteDrop. No publication or automatic replacement.' | Set-Content "$report\NOT-A-RELEASE.txt"
+      - name: Stage allowlisted diagnostic and license evidence on workspace drive
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='C:\cdw\_package\review'
+          $workspace=Join-Path $env:GITHUB_WORKSPACE 'review-output'
+          if(!(Test-Path -LiteralPath $workspace)){New-Item -ItemType Directory -Path $workspace|Out-Null}
+          $dest=Join-Path $workspace 'target-report'
+          if(Test-Path -LiteralPath $dest){throw 'Refuse stale report staging directory'}
+          New-Item -ItemType Directory -Path $dest|Out-Null
+          # Exact report files only; diagnostics can be incomplete on failure.
+          # No source tree, ZIP, DLL, import library, private credential or binary.
+          $allow=@('source-revisions.json','gn-toolchain.json','DEPS.txt','args.gn','gclient-revinfo.txt','gn-dependency-graph.json','gn-transitive-deps.txt','codec-gate.json','LICENSE.md','WRAPPER-LICENSE.txt','WRAPPER-NOTICE.txt','target-report-complete.json','abi-exports.txt','abi-imports.txt','upstream-abi-exports.txt','abi-comparison.json','binary-checksums.txt','NOT-A-RELEASE.txt')
+          $inventory=@()
+          if(Test-Path -LiteralPath $source){
+            if((Get-Item -LiteralPath $source).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Refuse reparse report directory'}
+            foreach($name in $allow){
+              $from=Join-Path $source $name
+              if(!(Test-Path -LiteralPath $from -PathType Leaf)){continue}
+              $f=Get-Item -LiteralPath $from
+              if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Refuse reparse report file'}
+              $sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $from).Hash.ToLowerInvariant()
+              $to=Join-Path $dest $name
+              Copy-Item -LiteralPath $from -Destination $to
+              if((Get-FileHash -Algorithm SHA256 -LiteralPath $to).Hash.ToLowerInvariant() -cne $sha -or (Get-Item -LiteralPath $to).Length -ne $f.Length){throw 'Report copy hash/length mismatch'}
+              $inventory+=@{path=$name;size=$f.Length;sha256=$sha}
+            }
+          }
+          $stagedMarker=Join-Path $dest 'target-report-complete.json'
+          if($env:GITHUB_REF_NAME -eq 'store-webrtc-original-notice-review' -and (Test-Path -LiteralPath $stagedMarker)){
+            $sm=Get-Content -LiteralPath $stagedMarker -Raw | ConvertFrom-Json
+            if($sm.mode -eq 'original' -and $sm.intentionalExitCode -eq 77 -and $inventory.Count -ne 12){throw 'Complete original report did not stage all 12 exact files'}
+          }
+          @{schema=1;files=@($inventory)}|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $dest 'evidence-inventory.json')
+          Write-Host "Staged $($inventory.Count) allowlisted report files on workspace drive (no binaries)"
       - name: Upload diagnostics and exact target notice evidence only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: codec-reduction-diagnostics
-          path: |
-            review-output/**
-            C:\cdw\_package\review/**
+          name: ${{ github.ref_name == 'store-webrtc-original-notice-review' && 'original-target-notice-evidence' || 'codec-reduction-diagnostics' }}
+          path: review-output/**
           if-no-files-found: warn
           retention-days: 3

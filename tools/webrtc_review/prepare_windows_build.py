@@ -166,9 +166,10 @@ def main():
     shutil.copy2(os.path.join(ctx.libwebrtc_dir,'LICENSE'),os.path.join(report,'WRAPPER-LICENSE.txt'))
     shutil.copy2(os.path.join(ctx.libwebrtc_dir,'NOTICE'),os.path.join(report,'WRAPPER-NOTICE.txt'))
     with open(os.path.join(report,'target-report-complete.json'),'w',encoding='utf-8') as f:
-        review_json.dump({'exactTarget':target,'mode':'__REVIEW_MODE__','noticeGenerated':True},f,indent=2)
+        review_json.dump({'exactTarget':target,'mode':'__REVIEW_MODE__','noticeGenerated':True,'intentionalExitCode':77 if '__REVIEW_MODE__'=='original' else None},f,indent=2)
     if '__REVIEW_MODE__' == 'original':
-        raise RuntimeError('ORIGINAL_NOTICE_ONLY: exact target report created; intentionally no compile')
+        print('ORIGINAL_NOTICE_ONLY: exact target report created; intentionally no compile',flush=True)
+        raise SystemExit(77)
     if evidence:
         raise RuntimeError('Codec dependency gate blocked compile; review codec-gate.json (including possible nominal targets)')
     # No tests/tool/media targets compiled; only exact package shared library.
