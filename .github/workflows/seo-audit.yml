@@ -49,9 +49,9 @@ jobs:
                 const page=await browser.newPage();
                 await page.setViewport({width,height,deviceScaleFactor:1,isMobile:name==='mobile',hasTouch:name==='mobile'});
                 await page.goto('http://127.0.0.1:8765/',{waitUntil:'networkidle0'});
-                const geometry=await page.evaluate(()=>({viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,head:document.querySelector('h1').getBoundingClientRect().toJSON(),art:document.querySelector('.hero-orb').getBoundingClientRect().toJSON(),cards:Array.from(document.querySelectorAll('.downloads article')).map(e=>e.getBoundingClientRect().toJSON()),duplicateCta:document.body.innerText.includes('Use web app instead')}));
+                const geometry=await page.evaluate(()=>({viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,head:document.querySelector('h1').getBoundingClientRect().toJSON(),art:document.querySelector('.hero-orb').getBoundingClientRect().toJSON(),cards:Array.from(document.querySelectorAll('.downloads article')).map(e=>e.getBoundingClientRect().toJSON()),logo:(()=>{const l=document.querySelector('.logomark img');return l?{src:l.getAttribute('src'),loaded:l.complete&&l.naturalWidth===192,rect:l.getBoundingClientRect().toJSON()}:null;})(),duplicateCta:document.body.innerText.includes('Use web app instead')}));
                 console.log('SEO_GEOMETRY '+name+' '+JSON.stringify(geometry));
-                if(geometry.documentWidth>geometry.viewport||geometry.duplicateCta||geometry.cards.length!==2)throw new Error('Responsive layout regression '+name);
+                if(geometry.documentWidth>geometry.viewport||geometry.duplicateCta||geometry.cards.length!==2||!geometry.logo?.loaded||geometry.logo.src!=='/icon-192.png')throw new Error('Responsive layout or logo regression '+name);
                 const screenshot=await page.screenshot({fullPage:true,type:'jpeg',quality:65});
                 const data='data:image/jpeg;base64,'+Buffer.from(screenshot).toString('base64');
                 for(let offset=0;offset<data.length;offset+=4000)console.log('SEO_RENDER '+name+' '+offset+' '+data.slice(offset,offset+4000));
