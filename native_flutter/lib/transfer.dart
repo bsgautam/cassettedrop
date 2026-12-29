@@ -13,12 +13,12 @@ const chunkSize=65536, windowSize=1048576, maximumFileSize=2147483648;
 final rng=Random.secure();
 String hex(List<int> v)=>v.map((i)=>i.toRadixString(16).padLeft(2,'0')).join();
 String randomId([int len=16])=>hex(List.generate(len,(_)=>rng.nextInt(256)));
-String safeName(String raw){final s=raw.replaceAll(RegExp(r'[\\/<>:"|?*\x00-\x1f\x7f]'),'_').replaceAll(RegExp(r'^\.+|[. ]+$'),'');return s.isEmpty?'received-file':String.fromCharCodes(s.runes.take(140));}
+String safeName(String raw){final s=raw.replaceAll(RegExp(r'[\\/<>:"|?*\x00-\x1f\x7f]'),'_').replaceAll(RegExp(r'^\.+|[. ]+$'),'');final b=StringBuffer();int length=0;for(final rune in s.runes.take(140)){final char=String.fromCharCode(rune),bytes=utf8.encode(char).length;if(length+bytes>180)break;b.write(char);length+=bytes;}final name=b.toString().replaceAll(RegExp(r'[. ]+$'),'');return name.isEmpty?'received-file':name;}
 String sizeText(int n)=>n<1024?'$n B':n<1048576?(n/1024).toStringAsFixed(1)+' KB':n<1073741824?(n/1048576).toStringAsFixed(1)+' MB':(n/1073741824).toStringAsFixed(2)+' GB';
 Uint8List digestChunk(List<int> prior,List<int> chunk)=>Uint8List.fromList(crypto.sha256.convert([...prior,...chunk]).bytes);
 
 class _Limited extends ByteConversionSink{
-  final BytesBuilder b=BytesBuilder(copy:false);
+  final BytesBuilder b=BytesBuilder(copy:true);
   @override void add(List<int> bytes){if(b.length+bytes.length>150000)throw const FormatException('Pair payload too large');b.add(bytes);}
   @override void close(){}
 }

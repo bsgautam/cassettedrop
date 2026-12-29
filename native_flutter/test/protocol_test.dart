@@ -23,7 +23,7 @@ void main(){
     expect(hex(digestChunk(first,utf8.encode('CassetteDrop'))),'7045b4e5c9df4368a1ae9344df3e348fd5fe7442472791d6a3974e8a2bdebd6d');
   });
   test('safe filenames and opt-in trust defaults',(){
-    expect(safeName('../foo/a.txt'), '_foo_a.txt');expect(safeName('...'),'received-file');expect(safeName('bad:name/thing'),'bad_name_thing');
+    expect(safeName('../foo/a.txt'), '_foo_a.txt');expect(safeName('...'),'received-file');expect(safeName('bad:name/thing'),'bad_name_thing');expect(utf8.encode(safeName('😁'*100)).length,lessThanOrEqualTo(180));
     final c=TransferController();expect(c.trustedAutoSave,false);expect(()=>c.trustForSession(true),throwsStateError);c.dispose();
   });
 }
