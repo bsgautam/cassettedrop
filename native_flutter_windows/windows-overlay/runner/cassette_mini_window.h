@@ -220,9 +220,9 @@ class MiniWindow {
     if(ok){
      // Refuse nominal success if composition/OS constrained geometry outside target.
      constexpr LONG tolerance=3;
-     auto near=[&](LONG a,LONG b){return std::abs(static_cast<long long>(a)-b)<=tolerance;};
-     ok=Fits(visible,work)&&near(visible.right-visible.left,r.width)&&near(visible.bottom-visible.top,r.height)&&
-       near(visible.left,r.x)&&near(visible.top,r.y);
+     auto within_tolerance=[&](LONG a,LONG b){return std::abs(static_cast<long long>(a)-b)<=tolerance;};
+     ok=Fits(visible,work)&&within_tolerance(visible.right-visible.left,r.width)&&within_tolerance(visible.bottom-visible.top,r.height)&&
+       within_tolerance(visible.left,r.x)&&within_tolerance(visible.top,r.y);
     }
    }
   }
