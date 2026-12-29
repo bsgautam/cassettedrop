@@ -231,7 +231,7 @@ SOFTWARE.
     panel(child:Column(children:[
       Image.asset('assets/cassette-logo.png',width:72,height:72),const SizedBox(height:12),
       const Text('CassetteDrop',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
-      Text('Version 0.1.6 • Native Android',style:TextStyle(color:palette.muted)),
+      Text('Version 0.1.7 • Native Android',style:TextStyle(color:palette.muted)),
       const SizedBox(height:8),const Text('© 2026 Bhopendra Singh Gautam',textAlign:TextAlign.center),
       Text('Encrypted device-to-device transfers',textAlign:TextAlign.center,style:TextStyle(fontWeight:FontWeight.w700,color:teal)),
       const Text('Transferred files are not uploaded to CassetteDrop servers.',textAlign:TextAlign.center),
@@ -252,7 +252,7 @@ SOFTWARE.
       _creditLink('Google Privacy Policy','https://policies.google.com/privacy'),
       _creditLink('CassetteDrop privacy notice (website)','https://cassettedrop.vercel.app/privacy/'),
     ])),
-    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.6',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:Text('Third-party notices'))])),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.7',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:Text('Third-party notices'))])),
     Text('Direct peer-to-peer design • Keep both apps open and on the same Wi-Fi for Quick Pair. No relay or file server is used.',style:TextStyle(color:palette.muted,fontSize:12)),
   ]);
   Future<void> _acceptIncoming() async {

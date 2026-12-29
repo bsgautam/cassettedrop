@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -12,6 +13,8 @@ import 'transfer.dart';
 import 'pairing_arbitration.dart';
 import 'appearance.dart';
 import 'mini_pill.dart';
+import 'cassette_deck.dart';
+export 'cassette_deck.dart';
 import 'update_banner.dart';
 
 const teal=Color(0xff9cefe4),dark=Color(0xff0a1524),surface=Color(0xff122539),border=Color(0xff29475e);
@@ -61,20 +64,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver,SingleTickerPro
   late final _mini=MiniModeSession(widget.miniWindowOverride??const WindowsMiniWindowApi());
   bool get _miniNative=>Platform.isWindows&&widget.desktopPreview==null&&widget.miniWindowOverride==null;
   bool get _miniEnabled=>AppearanceScope.maybeOf(context)?.settings.miniModeEnabled??false;
+  String? _miniAttemptedId,_miniVerifiedId;
+  bool _miniReceiving=false;
+  void _maybeAutoMini(ActiveTransfer? t){
+    if(!_windowsUi||!_miniEnabled||t==null||!t.payloadMoving||_mini.active||_miniAttemptedId==t.id)return;
+    final id=t.id;_miniAttemptedId=id;
+    WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_miniEnabled&&controller.transfer?.id==id&&controller.transfer?.payloadMoving==true&&!_mini.active)unawaited(_enterMini());});
+  }
   final _updateBannerKey=GlobalKey();
-  Widget _updateBanner()=>widget.desktopPreview==null&&Platform.isWindows?UpdateBanner(key:_updateBannerKey,installedVersion:'0.1.8',busy:_mini.active||controller.pairing||controller.transfer!=null||controller.pending!=null||_quickStarting||(controller.rememberedPairing&&!controller.connected)):const SizedBox.shrink();
+  Widget _updateBanner()=>widget.desktopPreview==null&&Platform.isWindows?UpdateBanner(key:_updateBannerKey,installedVersion:'0.1.9',busy:_mini.active||controller.pairing||controller.transfer!=null||controller.pending!=null||_quickStarting||(controller.rememberedPairing&&!controller.connected)):const SizedBox.shrink();
   bool _quickStarting=false;
   int _quickAttempt=0;
   String? _quickFailure;
   bool get _windowsUi=>widget.desktopPreview??Platform.isWindows;
-  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);controller.addListener(_changed);_mini.addListener(_miniChanged);if(_miniNative)WindowsMiniWindowApi.channel.setMethodCallHandler(_miniEvent);controller.initialize().then((_) {if(mounted)device.text=controller.localName;});}
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);controller.addListener(_changed);_mini.addListener(_miniChanged);if(_miniNative)WindowsMiniWindowApi.channel.setMethodCallHandler(_miniEvent);controller.initialize().then((_) {if(mounted){device.text=controller.localName;_changed();}});}
   Future<dynamic> _miniEvent(MethodCall call)async{
     if(!mounted)return null;
     if(call.method=='restored')_mini.nativeRestored();else if(call.method=='recoveryRequired')_mini.nativeRecoveryRequired();
     return null;
   }
   void _miniChanged(){if(mounted)setState((){});}
-  void _changed(){if(mounted){final t=controller.transfer;_mini.syncTransfer(t?.canceled==true?null:t?.id);setState((){});}}
+  void _changed(){if(mounted){
+    final t=controller.transfer;
+    if(t!=null&&t.id==_mini.transferId)_miniReceiving=t.direction=='recv';
+    if(t==null&&_mini.active&&_mini.transferId!=null&&controller.cassettePercent==100){_miniVerifiedId=_mini.transferId;}
+    else if(t!=null||controller.cassettePercent!=100){_miniVerifiedId=null;}
+    _mini.syncTransfer(_miniVerifiedId??(t?.canceled==true?null:t?.id));
+    if(t==null)_miniAttemptedId=null;
+    _maybeAutoMini(t);setState((){});
+  }}
   @override void didChangeAppLifecycleState(AppLifecycleState state){final animate=state==AppLifecycleState.resumed;if(mounted&&animate!=_animationForeground)setState(()=>_animationForeground=animate);controller.setForeground(state==AppLifecycleState.resumed||state==AppLifecycleState.inactive);}
   @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.removeListener(_changed);if(_miniNative)WindowsMiniWindowApi.channel.setMethodCallHandler(null);_mini.removeListener(_miniChanged);_mini.dispose();controller.dispose();device.dispose();_brandIntro.dispose();super.dispose();}
   Future<void> _run(Future<void> Function() work)async{try{await work();}catch(e){controller.error(e);if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}}
@@ -182,29 +200,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver,SingleTickerPro
   Future<void> _enterMini()async{
     final t=controller.transfer;
     if(!_windowsUi||!_miniEnabled||t==null||!t.payloadMoving)return;
-    final ok=await _mini.enter(t.id);
+    _miniAttemptedId=t.id;_miniReceiving=t.direction=='recv';_miniVerifiedId=null;
+    final ok=await _mini.enter(t.id,reduceMotion:MediaQuery.disableAnimationsOf(context));
     if(mounted&&!ok&&_mini.phase==MiniModePhase.normal&&_mini.error!=null)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(_mini.error!)));
   }
   Widget _miniSurface(){
     final transfer=controller.transfer;
     final live=transfer!=null&&transfer.id==_mini.transferId&&!transfer.canceled&&_mini.phase!=MiniModePhase.recovery?transfer:null;
-    return Scaffold(body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:400),child:live!=null
-      ?CassetteMiniPill(
-        transfer:MiniTransferView(receiving:live.direction=='recv',fraction:live.progress,speed:live.speed,finalizing:live.finalizing),
-        pinned:_mini.pinned,
-        onRestore:()=>_mini.restore(userInitiated:true),
-        onTogglePin:_mini.phase==MiniModePhase.mini&&!_mini.pinBusy?()=>_mini.togglePin():null,
-        onCancel:()=>_run(controller.cancel),
-      )
-      :CallbackShortcuts(bindings:{const SingleActivator(LogicalKeyboardKey.escape):()=>_mini.restore(userInitiated:true)},child:Focus(child:Padding(padding:const EdgeInsets.symmetric(horizontal:8),child:Row(children:[
-        Expanded(child:Text(_mini.error??'Restoring CassetteDrop…',maxLines:2,overflow:TextOverflow.ellipsis)),
-        IconButton(tooltip:'Restore CassetteDrop',onPressed:()=>_mini.restore(userInitiated:true),icon:const Icon(Icons.open_in_full)),
-      ])))),
-    ))));
+    final verified=_miniVerifiedId!=null&&_miniVerifiedId==_mini.transferId&&controller.cassettePercent==100&&transfer==null&&_mini.phase!=MiniModePhase.recovery;
+    final view=live!=null?MiniTransferView(receiving:live.direction=='recv',fraction:live.progress,speed:live.speed,finalizing:live.finalizing,payloadMoving:live.payloadMoving)
+      :verified?MiniTransferView(receiving:_miniReceiving,fraction:1,speed:'',finalizing:false,payloadMoving:false,verified:true):null;
+    final content=CassetteMiniPill(
+      transfer:view,pinned:_mini.pinned,restoreMessage:view==null?(_mini.error??'Restoring…'):null,
+      onRestore:()=>_mini.restore(userInitiated:true),
+      onTogglePin:live!=null&&_mini.phase==MiniModePhase.mini&&!_mini.pinBusy?()=>_mini.togglePin():null,
+      onCancel:live!=null?()=>_run(controller.cancel):null,
+    );
+    return Scaffold(backgroundColor:Colors.transparent,body:LayoutBuilder(builder:(context,box){
+      // Keep the actual cassette visible throughout native resize, not an
+      // intermediate full Share layout. Fit the same aspect without reflow.
+      // At the native final size fill the exact client/region including stroke.
+      if(box.maxWidth<=400&&box.maxHeight<=200&&box.maxHeight>0&&
+          (box.maxWidth/box.maxHeight-202/96).abs()<.04)return SizedBox.expand(child:content);
+      final width=math.min(box.maxWidth,box.maxHeight*202/96);
+      return Center(child:SizedBox(width:width,height:width*96/202,child:content));
+    }));
   }
   @override Widget build(BuildContext context){
     return LayoutBuilder(builder:(context,box){
-      if(_mini.active&&(_mini.phase!=MiniModePhase.entering||box.maxHeight<180))return _miniSurface();
+      if(_mini.active)return _miniSurface();
       final desktop=(widget.desktopPreview??Platform.isWindows)&&box.maxWidth>=800;
       final tabs=const [NavigationDestination(icon:Icon(Icons.swap_horiz),label:'Share'),NavigationDestination(icon:Icon(Icons.history),label:'History'),NavigationDestination(icon:Icon(Icons.info_outline),label:'Credits'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Settings')];
       if(!desktop)return Scaffold(appBar:AppBar(backgroundColor:dark,title:Row(children:[_brandLogo(28),SizedBox(width:8),const Flexible(child:Text('CassetteDrop',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:FontWeight.w800)))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:Column(children:[_updateBanner(),Expanded(child:IndexedStack(index:tab,children:[_share(),_history(),_credits(),_settings()]))])),bottomNavigationBar:NavigationBar(height:64,backgroundColor:palette.nav,selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:tabs));
@@ -327,7 +351,7 @@ SOFTWARE.
     panel(child:Column(children:[
       Image.asset('assets/cassette-logo.png',width:72,height:72),const SizedBox(height:12),
       const Text('CassetteDrop',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
-      Text('Version 0.1.8 • Native Windows',style:TextStyle(color:palette.muted)),
+      Text('Version 0.1.9 • Native Windows',style:TextStyle(color:palette.muted)),
       const SizedBox(height:8),const Text('© 2026 Bhopendra Singh Gautam',textAlign:TextAlign.center),
       Text('Encrypted device-to-device transfers',textAlign:TextAlign.center,style:TextStyle(fontWeight:FontWeight.w700,color:teal)),
       const Text('Transferred files are not uploaded to CassetteDrop servers.',textAlign:TextAlign.center),
@@ -345,7 +369,7 @@ SOFTWARE.
       const Text('You choose files through the OS file picker. Received files are saved only after integrity checks. Windows checks official HTTPS release metadata when the updater is active; downloading an installer requires your click.'),
       _creditLink('CassetteDrop privacy notice (website)','https://cassettedrop.vercel.app/privacy/'),
     ])),
-    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.8',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:Text('Third-party notices'))])),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.9',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:Text('Third-party notices'))])),
     Text('Direct peer-to-peer design • Keep both apps open and on the same Wi-Fi for Quick Pair. No relay or file server is used.',style:TextStyle(color:palette.muted,fontSize:12)),
   ]);
   Future<void> _acceptIncoming() async {
@@ -382,7 +406,7 @@ SOFTWARE.
   Widget _settings()=>ListView(padding:const EdgeInsets.all(16),children:[
     const Text('Settings',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),const SizedBox(height:16),
     panel(child:const AppearancePanel()),
-    if(_windowsUi&&AppearanceScope.maybeOf(context)!=null)panel(child:SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Enable Mini Mode'),subtitle:const Text('Show an optional compact progress window during an active transfer. Pinning is always a separate choice.'),value:_miniEnabled,onChanged:(enabled){final appearance=AppearanceScope.maybeOf(context);if(appearance!=null)appearance.set(appearance.settings.copyWith(miniModeEnabled:enabled));})),
+    if(_windowsUi&&AppearanceScope.maybeOf(context)!=null)panel(child:SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Enable Mini Mode'),subtitle:const Text('Automatically shrink to the cassette during an active transfer. Restore or pin at any time.'),value:_miniEnabled,onChanged:(enabled){final appearance=AppearanceScope.maybeOf(context);if(appearance!=null)appearance.set(appearance.settings.copyWith(miniModeEnabled:enabled));})),
     _receiveLocationPanel(),
     panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('DEVICE IDENTITY',style:TextStyle(color:teal)),SizedBox(height:10),TextField(controller:device,maxLength:50,decoration:const InputDecoration(labelText:'Device name'),onSubmitted:controller.setName),FilledButton(onPressed:(){controller.setName(device.text);FocusManager.instance.primaryFocus?.unfocus();},child:Text('Save name'))])),
     panel(child:Column(children:[
@@ -461,41 +485,3 @@ class StartupCassetteLogo extends StatelessWidget {
 }
 /// Only the cassette paint surface ticks. Layout and peer controls never
 /// rebuild on the animation frame. Reduced-motion preference stops the ticker.
-class CassetteDeck extends StatefulWidget{
-  final bool active;final int? percent;
-  const CassetteDeck({super.key,required this.active,this.percent});
-  @override State<CassetteDeck> createState()=>_CassetteDeckState();
-}
-class _CassetteDeckState extends State<CassetteDeck> with SingleTickerProviderStateMixin{
-  late final AnimationController _turns=AnimationController(vsync:this,duration:const Duration(milliseconds:2700));
-  bool _reduceMotion=false;
-  void _sync(){
-    if(widget.active&&!_reduceMotion){if(!_turns.isAnimating)_turns.repeat();}
-    else if(_turns.isAnimating)_turns.stop();
-  }
-  @override void didChangeDependencies(){super.didChangeDependencies();_reduceMotion=MediaQuery.disableAnimationsOf(context);_sync();}
-  @override void didUpdateWidget(covariant CassetteDeck oldWidget){super.didUpdateWidget(oldWidget);_sync();}
-  @override Widget build(BuildContext context)=>Semantics(label:widget.percent==null?'Cassette illustration':'File transfer progress',value:widget.percent==null?null:'${widget.percent}%',child:RepaintBoundary(child:CustomPaint(painter:CassettePainter(active:widget.active,turns:_turns,percent:widget.percent,palette:CassettePalette.of(context)))));
-  @override void dispose(){_turns.dispose();super.dispose();}
-}
-class CassettePainter extends CustomPainter{
-  final bool active;final Animation<double> turns;final int? percent;final CassettePalette palette;
-  CassettePainter({required this.active,required this.turns,this.percent,CassettePalette? palette}):palette=palette??CassettePalette.forTheme(Brightness.dark,cassetteDefaultAccent),super(repaint:turns);
-  @override void paint(Canvas c,Size s){
-    final p=Paint()..color=palette.tapeBody;final r=RRect.fromRectAndRadius(Rect.fromLTWH(10,12,s.width-20,s.height-24),const Radius.circular(17));c.drawRRect(r,p);
-    p.color=percent==null?palette.accent:palette.tapeTrack;p.style=PaintingStyle.stroke;p.strokeWidth=2;c.drawRRect(r,p);
-    if(percent!=null&&percent!>0){final outline=Path()..addRRect(r);final metric=outline.computeMetrics().first;p.color=palette.accent;p.strokeCap=StrokeCap.round;c.drawPath(metric.extractPath(0,metric.length*(percent!.clamp(0,100)/100)),p);}
-    p.style=PaintingStyle.fill;
-    p.color=palette.tapeWindow;c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(35,35,s.width-70,53),const Radius.circular(7)),p);
-    final y=61.5;for(final x in [s.width*.32,s.width*.68]){
-      p.color=palette.accent;c.drawCircle(Offset(x,y),18,p);p.color=palette.accentInk;c.drawCircle(Offset(x,y),9,p);p.color=palette.surface;c.drawCircle(Offset(x,y),4,p);
-      c.save();c.translate(x,y);c.rotate((x<s.width/2?1:-1)*turns.value*math.pi*2);
-      p.color=palette.accentInk;p.strokeWidth=2;p.strokeCap=StrokeCap.round;
-      for(var k=0;k<6;k++){final a=k*math.pi/3;p.strokeWidth=k==0?3:2;c.drawLine(Offset(math.cos(a)*(k==0?9:10),math.sin(a)*(k==0?9:10)),Offset(math.cos(a)*16,math.sin(a)*16),p);}c.restore();
-    }
-    p.color=active||percent==100?palette.accent:palette.tapeTrack;c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(65,94,s.width-130,13),const Radius.circular(3)),p);
-    if(percent!=null){final text=TextPainter(text:TextSpan(text:'$percent%',style:TextStyle(color:active||percent==100?palette.accentInk:palette.tapeInk,fontWeight:FontWeight.w800,fontSize:11)),textDirection:TextDirection.ltr)..layout();text.paint(c,Offset((s.width-text.width)/2,94+(13-text.height)/2));text.dispose();}
-  }
-  @override bool shouldRepaint(CassettePainter old)=>old.active!=active||old.turns!=turns||old.percent!=percent||old.palette!=palette;
-}
-

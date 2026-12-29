@@ -46,6 +46,36 @@ flutter pub get
 python3 "$SOURCE/collect-native-notices.py" "$PROJECT" "$SOURCE"
 flutter analyze --no-fatal-infos --no-fatal-warnings
 if [[ -d test ]] && find test -type f -name '*_test.dart' | grep -q .; then flutter test; fi
+# Actual Flutter Home-widget review captures; kept outside the APK asset tree.
+# The ordinary test run intentionally skips golden generation.
+flutter test --dart-define=CASSETTE_THEME_REVIEW=true --update-goldens test/theme_review_test.dart
+python3 - "$PROJECT" "$OUT" <<'PY'
+from pathlib import Path
+from itertools import product
+import struct, shutil, sys
+project, out = map(Path, sys.argv[1:])
+source = project / 'test' / 'goldens'
+dest = out / 'theme-review'
+expected = {f'theme-review-{mode}-{accent}-{tab}.png' for mode, accent, tab in product(
+    ('dark','light'), ('9cefe4','ff2d46','8d47ff','ffff00'), ('share','settings'))}
+actual = {p.name for p in source.glob('theme-review-*.png') if p.is_file()}
+if actual != expected:
+    raise SystemExit(f'Theme review count/name mismatch: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}')
+dest.mkdir(parents=True, exist_ok=True)
+for name in sorted(expected):
+    p = source / name
+    data = p.read_bytes()
+    if len(data) < 1024 or data[:8] != b'\x89PNG\r\n\x1a\n' or data[12:16] != b'IHDR':
+        raise SystemExit(f'Invalid or empty review image: {name}')
+    if struct.unpack('>II', data[16:24]) != (390,844):
+        raise SystemExit(f'Unexpected actual test render dimensions: {name}')
+    shutil.copyfile(p, dest / name)
+    print(f'Flutter review {name}: 390x844, {len(data)} bytes')
+(dest / 'README.txt').write_text(
+    'Actual Flutter test-rendered Home Share/Settings widgets at 390x844 logical pixels. '
+    'Disconnected fixture; not an Android hardware screenshot, no network or peer data. '
+    'These PNG files are CI review artifacts, not bundled app assets.\n')
+PY
 # Test APK: signed by the standard Flutter template's debug key, never a production signing key.
 flutter build apk --release --target-platform android-arm64 --split-per-abi
 APK="$PROJECT/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"

@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cmath>
 #include <optional>
+#include <vector>
 
 namespace cassette_mini {
 struct MiniRect { LONG x,y,width,height; };
@@ -15,11 +17,15 @@ inline std::optional<MiniRect> Geometry(const RECT& work,UINT dpi) {
  if(dpi<48||dpi>768)return {};
  const auto w=static_cast<std::int64_t>(work.right)-work.left;
  const auto h=static_cast<std::int64_t>(work.bottom)-work.top;
+ // Shared Flutter Share cassette outer painted bounds: 202 x 96 with
+ // 18px corner radius, including the 2px outline. Keep its exact aspect.
  const auto minw=MulDiv(240,static_cast<int>(dpi),96);
- const auto minh=MulDiv(70,static_cast<int>(dpi),96);
+ const auto minh=MulDiv(114,static_cast<int>(dpi),96);
  if(w<minw||h<minh)return {};
- const auto width=(std::min)(w,static_cast<std::int64_t>(MulDiv(340,static_cast<int>(dpi),96)));
- const auto height=(std::min)(h,static_cast<std::int64_t>(MulDiv(84,static_cast<int>(dpi),96)));
+ auto width=(std::min)(w,static_cast<std::int64_t>(MulDiv(280,static_cast<int>(dpi),96)));
+ auto height=(width*96+101)/202;
+ if(height>h){height=h;width=(height*202)/96;}
+ if(width<minw||height<minh)return {};
  const auto margin=(std::min)(h-height,static_cast<std::int64_t>(MulDiv(14,static_cast<int>(dpi),96)));
  return MiniRect{static_cast<LONG>(work.left+(w-width)/2),
                  static_cast<LONG>(work.top+margin),
@@ -52,25 +58,107 @@ inline bool Visible(HWND hwnd,RECT* rect){
 inline bool Fits(const RECT& r,const RECT& w){
  return r.right>r.left&&r.bottom>r.top&&r.left>=w.left&&r.top>=w.top&&r.right<=w.right&&r.bottom<=w.bottom;
 }
+// SetWindowRgn shapes the actual top-level HWND. Pixels outside the cassette
+// are absent from the window and hit-test, not a dark painted background.
+inline HRGN CassetteRegion(LONG width,LONG height){
+ if(width<=0||height<=0)return nullptr;
+ const int ellipse_w=MulDiv(width,36,202),ellipse_h=MulDiv(height,36,96);
+ if(ellipse_w<=0||ellipse_h<=0)return nullptr;
+ return CreateRoundRectRgn(0,0,width,height,ellipse_w,ellipse_h);
+}
+inline HRGN FittedCassetteRegion(LONG width,LONG height){
+ if(width<=0||height<=0)return nullptr;
+ LONG art_w=width,art_h=MulDiv(width,96,202);
+ if(art_h>height){art_h=height;art_w=MulDiv(height,202,96);}
+ if(art_w<=0||art_h<=0)return nullptr;
+ const LONG x=(width-art_w)/2,y=(height-art_h)/2;
+ return CreateRoundRectRgn(x,y,x+art_w,y+art_h,MulDiv(art_w,36,202),MulDiv(art_h,36,96));
+}
+inline bool ApplyFittedCassetteRegion(HWND hwnd,LONG width,LONG height){
+ HRGN r=FittedCassetteRegion(width,height);
+ if(!r)return false;
+ if(!SetWindowRgn(hwnd,r,TRUE)){DeleteObject(r);return false;}
+ return true;
+}
+constexpr ULONGLONG kEnterDurationMs=180;
+inline MiniRect InterpolateEnter(const RECT& from,const MiniRect& target,ULONGLONG elapsed){
+ const double t=static_cast<double>((std::min)(elapsed,kEnterDurationMs))/kEnterDurationMs;
+ const double eased=t*t*(3.0-2.0*t);
+ auto lerp=[=](LONG a,LONG b){return static_cast<LONG>(std::llround(a+(static_cast<double>(b)-a)*eased));};
+ return MiniRect{lerp(from.left,target.x),lerp(from.top,target.y),lerp(from.right-from.left,target.width),lerp(from.bottom-from.top,target.height)};
+}
+enum class EnterResult { failed, settled, pending };
+inline bool SystemAllowsAnimation(){
+ BOOL enabled=FALSE;
+ return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
+}
+inline bool ClientMatchesOuter(HWND hwnd,const RECT& outer){
+ RECT client{};POINT origin{0,0};
+ return GetClientRect(hwnd,&client)&&ClientToScreen(hwnd,&origin)&&
+    origin.x==outer.left&&origin.y==outer.top&&
+    client.right-client.left==outer.right-outer.left&&
+    client.bottom-client.top==outer.bottom-outer.top;
+}
+inline bool ApplyCassetteRegion(HWND hwnd,LONG width,LONG height){
+ HRGN r=CassetteRegion(width,height);
+ if(!r)return false;
+ if(!SetWindowRgn(hwnd,r,TRUE)){DeleteObject(r);return false;}
+ return true; // Windows owns r after success.
+}
+inline bool HasCassetteRegion(HWND hwnd,LONG width,LONG height){
+ HRGN actual=CreateRectRgn(0,0,0,0),want=CassetteRegion(width,height);
+ if(!actual||!want){if(actual)DeleteObject(actual);if(want)DeleteObject(want);return false;}
+ const bool ok=GetWindowRgn(hwnd,actual)!=ERROR&&EqualRgn(actual,want);
+ DeleteObject(actual);DeleteObject(want);return ok;
+}
+// Snapshot the normal region if one exists. Normal Flutter HWND typically
+// has no region; GetWindowRgn returns ERROR in that documented case.
+struct RegionSnapshot{
+ bool present=false;
+ std::vector<BYTE> bytes;
+};
+inline bool CaptureRegion(HWND hwnd,RegionSnapshot* out){
+ HRGN temp=CreateRectRgn(0,0,0,0);if(!temp)return false;
+ SetLastError(ERROR_SUCCESS);
+ const int type=GetWindowRgn(hwnd,temp);
+ if(type==ERROR){const DWORD error=GetLastError();DeleteObject(temp);
+  if(error!=ERROR_SUCCESS)return false;out->present=false;out->bytes.clear();return true;}
+ const DWORD size=GetRegionData(temp,0,nullptr);
+ if(!size||size>16*1024*1024){DeleteObject(temp);return false;}
+ out->bytes.resize(size);
+ const bool ok=GetRegionData(temp,size,reinterpret_cast<RGNDATA*>(out->bytes.data()))==size;
+ DeleteObject(temp);out->present=ok;return ok;
+}
+inline bool RestoreRegion(HWND hwnd,const RegionSnapshot& value){
+ if(!value.present)return SetWindowRgn(hwnd,nullptr,TRUE)!=0;
+ if(value.bytes.empty())return false;
+ HRGN r=ExtCreateRegion(nullptr,static_cast<DWORD>(value.bytes.size()),
+      reinterpret_cast<const RGNDATA*>(value.bytes.data()));
+ if(!r)return false;
+ if(!SetWindowRgn(hwnd,r,TRUE)){DeleteObject(r);return false;}
+ return true;
+}
 class MiniWindow {
  public:
  explicit MiniWindow(HWND hwnd):hwnd_(hwnd){}
  bool active()const{return active_;}
  bool pinned()const{return pinned_;}
  bool needs_restore()const{return snapshot_.has_value()&&!deferred_maximize_;}
- bool Enter(){
-  if(busy_)return false;
-  if(active_)return CheckMini();
-  if(snapshot_||!Usable()||IsIconic(hwnd_)||!IsWindowVisible(hwnd_)||!Foreground(hwnd_))return false;
+ bool Enter(){return BeginEnter(false)==EnterResult::settled;}
+ bool animating()const{return animating_;}
+ EnterResult BeginEnter(bool animate){
+  if(busy_)return EnterResult::failed;
+  if(active_)return CheckMini()?EnterResult::settled:EnterResult::failed;
+  if(snapshot_||!Usable()||IsIconic(hwnd_)||!IsWindowVisible(hwnd_)||!Foreground(hwnd_))return EnterResult::failed;
   Snapshot snap;
   if(!GetWindowPlacement(hwnd_,&snap.placement)||!GetLong(hwnd_,GWL_STYLE,&snap.style)||
-     !GetLong(hwnd_,GWL_EXSTYLE,&snap.exstyle)||!GetWindowRect(hwnd_,&snap.outer))return false;
-  if((snap.style&WS_CHILD)!=0)return false;
+     !GetLong(hwnd_,GWL_EXSTYLE,&snap.exstyle)||!GetWindowRect(hwnd_,&snap.outer)||!CaptureRegion(hwnd_,&snap.region))return EnterResult::failed;
+  if((snap.style&WS_CHILD)!=0)return EnterResult::failed;
   snap.maximized=IsZoomed(hwnd_)!=FALSE;
   snap.topmost=(snap.exstyle&WS_EX_TOPMOST)!=0;
   const auto monitor=MonitorFromWindow(hwnd_,MONITOR_DEFAULTTONEAREST);
   RECT work{};const UINT dpi=GetDpiForWindow(hwnd_);
-  if(!Work(monitor,&work)||!Geometry(work,dpi))return false;
+  if(!Work(monitor,&work)||!Geometry(work,dpi))return EnterResult::failed;
   snapshot_=snap;busy_=true;active_=true;pinned_=false;monitor_=monitor;
   bool ok=true;
   if(snap.maximized){
@@ -79,14 +167,50 @@ class MiniWindow {
    ShowWindow(hwnd_,SW_RESTORE);
    ok=!IsZoomed(hwnd_)&&!IsIconic(hwnd_)&&Foreground(hwnd_);
   }
-  if(ok)ok=ApplyMiniStyle()&&Place(monitor,dpi,true)&&CheckMini();
+  if(ok&&animate&&!snap.maximized){
+   // Start at the existing physical rectangle; use the live centered aspect-fit
+   // cassette shape while moving. Never block the Flutter platform thread.
+   animating_=true;transition_start_=snap.outer;transition_monitor_=monitor;transition_dpi_=dpi;transition_work_=work;transition_target_=*Geometry(work,dpi);
+   ok=ApplyMiniStyle()&&SetWindowPos(hwnd_,HWND_NOTOPMOST,snap.outer.left,snap.outer.top,
+        snap.outer.right-snap.outer.left,snap.outer.bottom-snap.outer.top,
+        SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOOWNERZORDER)!=FALSE&&GetWindowRect(hwnd_,&transition_start_)&&
+        ClientMatchesOuter(hwnd_,transition_start_)&&ApplyFittedCassetteRegion(hwnd_,transition_start_.right-transition_start_.left,transition_start_.bottom-transition_start_.top);
+   if(ok){transition_tick_=GetTickCount64();return EnterResult::pending;}
+   animating_=false;
+  }else if(ok)ok=ApplyMiniStyle()&&Place(monitor,dpi,true)&&CheckMini();
   busy_=false;
-  if(ok)return true;
+  if(ok)return EnterResult::settled;
   // Entry failed. Roll back the original placement/styles, retaining snapshot
   // for retry if a Win32 failure prevents a complete rollback.
   Restore(true);
-  return false;
+  return EnterResult::failed;
  }
+ EnterResult AdvanceEnter(){
+  if(!animating_)return EnterResult::failed;
+  RECT current_work{};
+  if(!Usable()||IsIconic(hwnd_)||!Foreground(hwnd_)||GetDpiForWindow(hwnd_)!=transition_dpi_||
+     !Work(transition_monitor_,&current_work)||!EqualRect(&current_work,&transition_work_)){
+   CancelEnter();return EnterResult::failed;
+  }
+  const auto elapsed=GetTickCount64()-transition_tick_;
+  bool ok=false;
+  if(elapsed>=kEnterDurationMs){
+   animating_=false;
+   ok=Place(transition_monitor_,transition_dpi_,true)&&CheckMini();busy_=false;
+   if(ok)return EnterResult::settled;
+   Restore(false);return EnterResult::failed;
+  }
+  const auto next=InterpolateEnter(transition_start_,transition_target_,elapsed);
+  adjusting_=true;
+  ok=SetWindowPos(hwnd_,nullptr,next.x,next.y,next.width,next.height,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER)!=FALSE;
+  RECT actual{};
+  if(ok)ok=GetWindowRect(hwnd_,&actual)&&ClientMatchesOuter(hwnd_,actual)&&
+    ApplyFittedCassetteRegion(hwnd_,actual.right-actual.left,actual.bottom-actual.top);
+  adjusting_=false;
+  if(!ok){CancelEnter();return EnterResult::failed;}
+  return EnterResult::pending;
+ }
+ bool CancelEnter(){if(!animating_)return !active_;animating_=false;busy_=false;return Restore(false);}
  bool Pin(bool pin){
   if(!active_||busy_||!Usable()||IsIconic(hwnd_))return false;
   if(pinned_==pin)return true;
@@ -148,13 +272,14 @@ class MiniWindow {
  }
  bool MinMax(LPARAM lparam)const{
   if(!active_||!lparam)return false;
+  if(animating_){auto info=reinterpret_cast<MINMAXINFO*>(lparam);info->ptMinTrackSize.x=1;info->ptMinTrackSize.y=1;info->ptMaxTrackSize.x=(std::max)(info->ptMaxTrackSize.x,transition_start_.right-transition_start_.left);info->ptMaxTrackSize.y=(std::max)(info->ptMaxTrackSize.y,transition_start_.bottom-transition_start_.top);return true;}
   RECT work{};auto monitor=MonitorFromWindow(hwnd_,MONITOR_DEFAULTTONEAREST);
   auto dpi=GetDpiForWindow(hwnd_);
   if(!Work(monitor,&work))return false;
   auto rect=Geometry(work,dpi);if(!rect)return false;
   auto info=reinterpret_cast<MINMAXINFO*>(lparam);
   info->ptMinTrackSize.x=(std::min)(rect->width,static_cast<LONG>(MulDiv(240,static_cast<int>(dpi),96)));
-  info->ptMinTrackSize.y=(std::min)(rect->height,static_cast<LONG>(MulDiv(70,static_cast<int>(dpi),96)));
+  info->ptMinTrackSize.y=(std::min)(rect->height,static_cast<LONG>(MulDiv(114,static_cast<int>(dpi),96)));
   // Borderless mini cannot be interactively enlarged; normal track constraints
   // are untouched as soon as active_ clears during restore.
   info->ptMaxTrackSize.x=rect->width;
@@ -174,23 +299,26 @@ class MiniWindow {
    return FinishDeferred();
   return false;
  }
- void Shutdown(){snapshot_.reset();active_=false;deferred_maximize_=false;}
+ void Shutdown(){snapshot_.reset();active_=false;deferred_maximize_=false;animating_=false;busy_=false;}
  private:
  struct Snapshot{
   WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
-  LONG_PTR style=0,exstyle=0;RECT outer{};
+  LONG_PTR style=0,exstyle=0;RECT outer{};RegionSnapshot region;
   bool maximized=false,topmost=false;
  };
  HWND hwnd_=nullptr;
  std::optional<Snapshot> snapshot_;
  HMONITOR monitor_=nullptr;
- bool active_=false,pinned_=false,busy_=false,adjusting_=false,deferred_maximize_=false;
+ bool active_=false,pinned_=false,busy_=false,adjusting_=false,deferred_maximize_=false,animating_=false;
+ ULONGLONG transition_tick_=0;
+ HMONITOR transition_monitor_=nullptr;UINT transition_dpi_=96;
+ RECT transition_start_{},transition_work_{};MiniRect transition_target_{};
  bool Usable()const{return IsWindow(hwnd_)&&GetWindowThreadProcessId(hwnd_,nullptr)==GetCurrentThreadId();}
  bool ApplyMiniStyle(){
   if(!snapshot_)return false;
   auto style=(snapshot_->style&~static_cast<LONG_PTR>(WS_CAPTION|WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX|WS_SYSMENU|WS_MAXIMIZE|WS_MINIMIZE))|static_cast<LONG_PTR>(WS_POPUP);
   // Keep original taskbar/Alt-Tab exstyle, except topmost controlled explicitly.
-  const auto ex=snapshot_->exstyle&~static_cast<LONG_PTR>(WS_EX_TOPMOST);
+  const auto ex=snapshot_->exstyle&~static_cast<LONG_PTR>(WS_EX_TOPMOST|WS_EX_CLIENTEDGE|WS_EX_WINDOWEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME);
   return SetLong(hwnd_,GWL_STYLE,style)&&SetLong(hwnd_,GWL_EXSTYLE,ex);
  }
  bool Place(HMONITOR monitor,UINT dpi,bool frame_changed){
@@ -202,7 +330,9 @@ class MiniWindow {
   UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
   if(frame_changed)flags|=SWP_FRAMECHANGED;
   else flags|=SWP_NOZORDER;
-  bool ok=SetWindowPos(hwnd_,frame_changed?(pinned_?HWND_TOPMOST:HWND_NOTOPMOST):nullptr,
+  // A stale region at old DPI can give DWM stale visible bounds. Remove it without redraw before resizing.
+  bool ok=SetWindowRgn(hwnd_,nullptr,FALSE)!=0;
+  if(ok)ok=SetWindowPos(hwnd_,frame_changed?(pinned_?HWND_TOPMOST:HWND_NOTOPMOST):nullptr,
      r.x,r.y,r.width,r.height,flags)!=FALSE;
   if(ok){
    // DWM visible frame can differ from outer rect by invisible borders.
@@ -226,15 +356,23 @@ class MiniWindow {
     }
    }
   }
+  if(ok){
+   RECT final_outer{};
+   ok=GetWindowRect(hwnd_,&final_outer)&&ClientMatchesOuter(hwnd_,final_outer)&&
+      ApplyCassetteRegion(hwnd_,final_outer.right-final_outer.left,final_outer.bottom-final_outer.top)&&
+      HasCassetteRegion(hwnd_,final_outer.right-final_outer.left,final_outer.bottom-final_outer.top);
+  }
   if(ok)monitor_=monitor;adjusting_=false;return ok;
  }
  bool CheckMini()const{
-  LONG_PTR style=0,ex=0;
-  return !IsIconic(hwnd_)&&!IsZoomed(hwnd_)&&GetLong(hwnd_,GWL_STYLE,&style)&&GetLong(hwnd_,GWL_EXSTYLE,&ex)&&
+  LONG_PTR style=0,ex=0;RECT outer{};
+  return GetWindowRect(hwnd_,&outer)&&HasCassetteRegion(hwnd_,outer.right-outer.left,outer.bottom-outer.top)&&!IsIconic(hwnd_)&&!IsZoomed(hwnd_)&&GetLong(hwnd_,GWL_STYLE,&style)&&GetLong(hwnd_,GWL_EXSTYLE,&ex)&&
     !(style&(WS_CAPTION|WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX))&&
     ((ex&WS_EX_TOPMOST)!=0)==pinned_;
  }
  bool ApplyNormal(const Snapshot& old,bool defer_max,bool inactive,bool keep_iconic=false){
+  // Remove the mini-only region before restoring original framed geometry.
+  if(!RestoreRegion(hwnd_,old.region))return false;
   auto style=old.style;
   if(defer_max)style&=~static_cast<LONG_PTR>(WS_MAXIMIZE|WS_MINIMIZE);
   if(!SetLong(hwnd_,GWL_STYLE,style)||!SetLong(hwnd_,GWL_EXSTYLE,old.exstyle))return false;

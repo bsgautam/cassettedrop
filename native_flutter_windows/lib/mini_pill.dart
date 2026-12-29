@@ -3,11 +3,13 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'appearance.dart';
+import 'cassette_deck.dart';
 
 /// Narrow Windows method-channel contract. Native implementation must resolve
 /// only its own HWND. Caller serializes operations and owns all transfer state.
 abstract interface class MiniWindowApi {
-  Future<bool> enter();
+  Future<bool> enter({bool reduceMotion=false});
   Future<bool> restore({required bool userInitiated});
   Future<bool> setPinned(bool pinned);
 }
@@ -28,7 +30,7 @@ class WindowsMiniWindowApi implements MiniWindowApi {
   }
 
   @override
-  Future<bool> enter() => _invoke('enter');
+  Future<bool> enter({bool reduceMotion=false}) => _invoke('enter', {'reduceMotion':reduceMotion});
   @override
   Future<bool> restore({required bool userInitiated}) =>
       _invoke('restore', {'userInitiated': userInitiated});
@@ -41,115 +43,66 @@ class WindowsMiniWindowApi implements MiniWindowApi {
 @immutable
 class MiniTransferView {
   const MiniTransferView({
-    required this.receiving,
-    required this.fraction,
-    required this.speed,
-    required this.finalizing,
+    required this.receiving,required this.fraction,required this.speed,required this.finalizing,
+    this.payloadMoving=true,this.verified=false,
   });
-  final bool receiving, finalizing;
+  final bool receiving,finalizing,payloadMoving,verified;
   final double fraction;
   final String speed;
-  double get boundedFraction => fraction.isFinite
-      ? fraction.clamp(0.0, 1.0).toDouble() : 0.0;
-  int get percent => (boundedFraction * 100).floor().clamp(0,99).toInt();
+  double get boundedFraction=>fraction.isFinite?fraction.clamp(0.0,1.0).toDouble():0.0;
+  int get percent=>verified?100:(boundedFraction*100).floor().clamp(0,99).toInt();
+  bool get spinning=>payloadMoving&&!finalizing&&!verified&&boundedFraction<1;
 }
 
-/// A compact pill for the existing HWND's mini body. No timers, no simulated
-/// progress, no filename disclosure, no pointer interception outside the app,
-/// no autofocus. Restore/Escape is always available; finalizing disables cancel.
+/// Actual Share cassette art, tightly cropped to native contour. No logo card,
+/// extra progress bar, external padding, or backing rectangle.
 class CassetteMiniPill extends StatelessWidget {
-  const CassetteMiniPill({
-    super.key,
-    required this.transfer,
-    required this.pinned,
-    required this.onRestore,
-    required this.onTogglePin,
-    required this.onCancel,
-    this.logo,
-  });
-
-  final MiniTransferView transfer;
+  const CassetteMiniPill({super.key,required this.transfer,required this.pinned,
+    required this.onRestore,required this.onTogglePin,required this.onCancel,this.restoreMessage});
+  final MiniTransferView? transfer;
   final bool pinned;
   final VoidCallback onRestore;
-  final VoidCallback? onTogglePin;
-  final VoidCallback? onCancel;
-  final Widget? logo;
+  final VoidCallback? onTogglePin,onCancel;
+  final String? restoreMessage;
 
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final direction = transfer.receiving ? 'Receiving' : 'Sending';
-    // At 100% bytes, verification or final peer acknowledgment may remain.
-    final label = transfer.finalizing ? 'Saving verified file…' :
-      transfer.boundedFraction >= 1 ? 'Finishing transfer…' :
-      direction + ' · ' + transfer.percent.toString() + '%';
+  @override Widget build(BuildContext context){
+    final p=CassettePalette.of(context),t=transfer;
+    final direction=t?.receiving==true?'Receiving':'Sending';
+    final label=restoreMessage??(t==null?'Restoring…':t.verified?'Verified':t.finalizing?'Saving verified file…':t.boundedFraction>=1?'Finishing transfer…':direction);
+    final speed=t!=null&&t.spinning?t.speed:null;
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): onRestore},
-      child: Focus(
-        autofocus: false,
-        child: Material(
-          color: scheme.surface,
-          borderRadius: BorderRadius.circular(18),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: LayoutBuilder(builder:(context,box){
-              final compact=box.maxHeight<66||MediaQuery.textScalerOf(context).scale(14)>18;
-              return Row(
-              children: [
-                if(box.maxWidth>=272)SizedBox(
-                  width: 28, height: 28,
-                  child: ExcludeSemantics(child: logo ??
-                    Image.asset('assets/cassette-logo.png', fit: BoxFit.contain)),
-                ),
-                if(box.maxWidth>=272)const SizedBox(width: 8),
-                Expanded(child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelLarge),
-                    if (!transfer.finalizing&&!compact)
-                      Text(transfer.speed, maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall),
-                    const SizedBox(height: 3),
-                    LinearProgressIndicator(
-                      key: const Key('mini-transfer-progress'),
-                      value: transfer.boundedFraction.clamp(0.0,.99).toDouble(),
-                      semanticsLabel: direction + ' file progress',
-                      // Native progress-bar semantics use a numeric 0–100 value.
-                      semanticsValue: transfer.percent.toString(),
-                      minHeight: 3,
-                    ),
-                  ],
-                )),
-                IconButton(
-                  key: const Key('mini-pin'),
-                  tooltip: pinned ? 'Unpin from top' : 'Pin above windows',
-                  icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
-                  onPressed: onTogglePin,
-                ),
-                IconButton(
-                  key: const Key('mini-restore'),
-                  tooltip: 'Restore CassetteDrop (Escape)',
-                  icon: const Icon(Icons.open_in_full),
-                  onPressed: onRestore,
-                ),
-                if (onCancel != null)
-                  IconButton(
-                    key: const Key('mini-cancel'),
-                    tooltip: transfer.finalizing ? 'Saving verified file' : 'Cancel transfer',
-                    icon: const Icon(Icons.close),
-                    onPressed: transfer.finalizing ? null : onCancel,
-                  ),
-              ],
-            );}),
-          ),
-        ),
-      ),
+      bindings:{const SingleActivator(LogicalKeyboardKey.escape):onRestore},
+      child:Focus(autofocus:false,child:LayoutBuilder(builder:(context,box){
+        final w=box.maxWidth,h=box.maxHeight;
+        if(!w.isFinite||!h.isFinite||w<=0||h<=0)return const SizedBox.shrink();
+        // Geometry is shared with the Share painter crop and native region:
+        // 202x96 including stroke, corner radius 18.
+        Widget place(double x,double y,double width,double height,Widget child)=>Positioned(
+          left:w*x/202,top:h*y/96,width:w*width/202,height:h*height/96,child:child);
+        Widget control(Key key,String tooltip,IconData icon,VoidCallback? action)=>IconButton(key:key,tooltip:tooltip,onPressed:action,
+            padding:EdgeInsets.zero,constraints:const BoxConstraints(),iconSize:h*13/96,
+            color:p.tapeInk,disabledColor:p.muted,
+            icon:Icon(icon));
+        return ClipRRect(
+          borderRadius:BorderRadius.all(Radius.elliptical(w*18/202,h*18/96)),
+          clipBehavior:Clip.antiAlias,
+          child:Stack(fit:StackFit.expand,children:[
+            CassetteDeck(key:const Key('mini-cassette-deck'),active:t?.spinning??false,percent:t?.percent,tight:true),
+            Material(color:Colors.transparent,child:Stack(children:[
+              place(12,2,24,21,control(const Key('mini-restore'),'Restore CassetteDrop (Escape)',Icons.open_in_full,onRestore)),
+              place(40,3,112,19,Center(child:FittedBox(fit:BoxFit.scaleDown,child:Column(mainAxisSize:MainAxisSize.min,children:[
+                Text(label,maxLines:1,style:TextStyle(color:p.tapeInk,fontSize:h*10/96,fontWeight:FontWeight.w700)),
+                if(speed!=null)Text(speed,maxLines:1,style:TextStyle(color:p.tapeInk,fontSize:h*9/96)),
+              ])))),
+              if(onTogglePin!=null)place(153,2,22,21,control(const Key('mini-pin'),pinned?'Unpin from top':'Pin above windows',pinned?Icons.push_pin:Icons.push_pin_outlined,onTogglePin)),
+              if(onCancel!=null&&t?.verified!=true)place(175,2,20,21,control(const Key('mini-cancel'),t?.finalizing==true?'Saving verified file':'Cancel transfer',Icons.close,t?.finalizing==true?null:onCancel)),
+            ])),
+          ]),
+        );
+      })),
     );
   }
 }
-
 
 enum MiniModePhase{normal,entering,mini,restoring,recovery}
 
@@ -166,12 +119,12 @@ class MiniModeSession extends ChangeNotifier{
   bool get pinBusy=>_pinBusy;
   bool get active=>phase!=MiniModePhase.normal;
   void _emit(){if(!_disposed)notifyListeners();}
-  Future<bool> enter(String id)async{
+  Future<bool> enter(String id,{bool reduceMotion=false})async{
     if(_disposed||phase!=MiniModePhase.normal)return false;
     final generation=++_generation;
     transferId=id;phase=MiniModePhase.entering;pinned=false;error=null;_restoreRequested=false;_restoreUserInitiated=false;_emit();
     bool ok=false;
-    try{ok=await api.enter();}catch(_){}
+    try{ok=await api.enter(reduceMotion:reduceMotion);}catch(_){}
     if(_disposed||generation!=_generation)return false;
     if(!ok){phase=MiniModePhase.normal;transferId=null;error='Mini Mode could not open. Retry from Share.';_emit();return false;}
     phase=MiniModePhase.mini;_emit();

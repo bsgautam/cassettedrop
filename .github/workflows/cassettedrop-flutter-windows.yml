@@ -46,3 +46,19 @@ jobs:
             ${{ runner.temp }}/cassettedrop-windows-artifacts/checksums-windows.txt
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload private review screenshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CassetteDrop-Mini-native-review
+          path: ${{ runner.temp }}/cassettedrop-mini-visual.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload private Flutter theme-review renders
+        uses: actions/upload-artifact@v4
+        with:
+          name: CassetteDrop-Flutter-theme-review
+          path: ${{ runner.temp }}/cassettedrop-theme-review/*.png
+          if-no-files-found: error
+          retention-days: 7

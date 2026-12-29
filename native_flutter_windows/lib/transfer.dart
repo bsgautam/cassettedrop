@@ -243,7 +243,7 @@ class TransferController extends ChangeNotifier {
     return _remembered!=null?DiagnosticConnectionState.rememberedAvailable:DiagnosticConnectionState.idle;
   }
   String get connectionDiagnosticsStatus=>diagnosticStateLabel(_diagnosticState);
-  String copyableConnectionDiagnostics()=>_diagnostics.snapshot(current:_diagnosticState,platform:DiagnosticPlatform.windows,version:'0.1.8+9');
+  String copyableConnectionDiagnostics()=>_diagnostics.snapshot(current:_diagnosticState,platform:DiagnosticPlatform.windows,version:'0.1.9+10');
   Future<void> disconnect()async{_manualDisconnect=true;_trace(ConnectionStage.explicitDisconnected);if(_remembered!=null)rememberStatus='Automatic reconnect paused. Reconnect manually or reopen CassetteDrop.';await reset(message:'Disconnected');}
   Future<void> requestRememberedReconnect()async{if(!canRequestRememberedReconnect)return;_manualDisconnect=false;_trace(ConnectionStage.reconnectRequested);_emit();await reconnectRememberedDevice();}
   final Set<Future<void>> _resetDrains={};

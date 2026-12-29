@@ -81,7 +81,7 @@ function Run-NativeBoundaryReviews {
 @echo off
 call "$dev" -arch=x64 -host_arch=x64
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DNOMINMAX "$mini" /Fe:mini-review.exe /Fo:mini-review.obj /link user32.lib dwmapi.lib
+cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DNOMINMAX "$mini" /Fe:mini-review.exe /Fo:mini-review.obj /link user32.lib dwmapi.lib gdi32.lib
 if errorlevel 1 exit /b 1
 cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DNOMINMAX "$folder" /Fe:folder-review.exe /Fo:folder-review.obj /link shell32.lib ole32.lib advapi32.lib
 if errorlevel 1 exit /b 1
@@ -299,6 +299,25 @@ try {
   if($LASTEXITCODE -ne 0){throw 'Resolved notice collection failed'}
   RunFlutter analyze --no-fatal-infos --no-fatal-warnings
   if(Test-Path 'test'){RunFlutter test}
+  # Opt-in Flutter widget renders of actual application palettes/layouts. These
+  # are distinct from the native top-level HWND screenshot, never shipped.
+  RunFlutter test --dart-define=CASSETTE_THEME_REVIEW=true --update-goldens test/theme_review_test.dart
+  $themeOut=Join-Path $env:RUNNER_TEMP 'cassettedrop-theme-review'
+  if(Test-Path $themeOut){throw 'Choose fresh theme review directory'}
+  New-Item -ItemType Directory -Path $themeOut | Out-Null
+  foreach($mode in @('dark','light')){foreach($accent in @('9cefe4','ff2d46','8d47ff','ffff00')){foreach($view in @('share','settings')){
+    $image="theme-review-$mode-$accent-$view.png"
+    $file=Join-Path $ProjectDirectory "test\goldens\$image"
+    if(!(Test-Path -LiteralPath $file)){throw "Theme test render missing: $image"}
+    $bytes=[IO.File]::ReadAllBytes($file)
+    if($bytes.Length -lt 25 -or ([BitConverter]::ToString($bytes,0,8)) -ne '89-50-4E-47-0D-0A-1A-0A' -or ([Text.Encoding]::ASCII.GetString($bytes,12,4)) -ne 'IHDR'){throw "Theme render invalid PNG: $image"}
+    $width=[int]$bytes[16]*16777216+[int]$bytes[17]*65536+[int]$bytes[18]*256+[int]$bytes[19]
+    $height=[int]$bytes[20]*16777216+[int]$bytes[21]*65536+[int]$bytes[22]*256+[int]$bytes[23]
+    if($width -ne 1170 -or $height -ne 764){throw "Unexpected theme render dimensions: $image"}
+    Copy-Item -LiteralPath $file -Destination (Join-Path $themeOut $image)
+  }}}
+  if(@(Get-ChildItem -LiteralPath $themeOut -Filter '*.png' -File).Count -ne 16){throw 'Theme review set incomplete'}
+  Write-Host 'PASS 16 actual Flutter widget-test renders (not native HWND screenshots)'
   # Real native libWebRTC regression gate, alternate entrypoint only. Never package it.
   $probeScript=Join-Path $SourceRoot 'run-quick-pair-probe.ps1'
   $probeResult=Join-Path $env:RUNNER_TEMP 'native-probe.json'
@@ -316,8 +335,17 @@ try {
   $appSo=Join-Path $ProjectDirectory 'build\windows\x64\runner\Release\data\app.so'
   if(!(Test-Path $appSo)){throw 'Native probe compiled app missing'}
   $probeHash=(Get-FileHash $appSo -Algorithm SHA256).Hash
+  # Build actual shared Mini component in an independent owned-window review target.
+  $visualScript=Join-Path $SourceRoot 'run-mini-visual-probe.ps1'
+  $visualPng=Join-Path $env:RUNNER_TEMP 'cassettedrop-mini-visual.png'
+  if(!(Test-Path $visualScript)){throw 'Mini visual diagnostic script missing'}
+  & $visualScript -ProjectDirectory $ProjectDirectory -PngPath $visualPng
+  if(!(Test-Path $visualPng)){throw 'Actual native Mini screenshot missing'}
+  $visualHash=(Get-FileHash $appSo -Algorithm SHA256).Hash
+  if($visualHash -eq $probeHash){throw 'Mini visual diagnostic entrypoint did not replace WebRTC diagnostic'}
   RunFlutter build windows --release --target lib/main.dart
-  if((Get-FileHash $appSo -Algorithm SHA256).Hash -eq $probeHash){throw 'Production Flutter app still contains diagnostic entrypoint'}
+  $productionHash=(Get-FileHash $appSo -Algorithm SHA256).Hash
+  if($productionHash -eq $probeHash -or $productionHash -eq $visualHash){throw 'Production Flutter app still contains diagnostic entrypoint'}
 }finally{Pop-Location}
 $release=Join-Path $ProjectDirectory 'build\windows\x64\runner\Release'
 $exe=Join-Path $release 'CassetteDrop.exe'

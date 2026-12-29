@@ -36,15 +36,15 @@ void Focus(HWND w){
 void TestGeometry(){
  RECT negative{-1600,40,0,900};
  auto a=Geometry(negative,96),b=Geometry(negative,120),c=Geometry(negative,144),d=Geometry(negative,192);
- Require(a&&a->width==340&&a->height==84&&a->y==54,"100 percent signed monitor geometry");
- Require(b&&b->width==425&&b->height==105&&b->x<0,"125 percent DPI");
- Require(c&&c->width==510&&c->height==126,"150 percent DPI");
- Require(d&&d->width==680&&d->height==168,"200 percent DPI");
+ Require(a&&a->width==280&&a->height==133&&a->y==54,"100 percent signed monitor geometry");
+ Require(b&&b->width==350&&b->height==166&&b->x<0,"125 percent DPI");
+ Require(c&&c->width==420&&c->height==200,"150 percent DPI");
+ Require(d&&d->width==560&&d->height==266,"200 percent DPI");
  RECT tiny{0,0,200,60};
  Require(!Geometry(tiny,96),"too small work area fails safely");
- RECT narrow{-300,0,0,80};
+ RECT narrow{-260,0,0,150};
  auto e=Geometry(narrow,96);
- Require(e&&e->width==300&&e->height==80&&e->y==0,"small permitted work area clamped");
+ Require(e&&e->width==260&&e->height==124&&e->y==14,"small permitted work area clamped");
 }
 }
 int main(){
@@ -66,9 +66,29 @@ int main(){
   Require(SetWindowPos(subject,nullptr,work.left+20,work.top+20,width-40,height-40,SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,"user resized window setup");
   Pump();
   auto normal=Placement(subject);auto style=Style(subject,GWL_STYLE),ex=Style(subject,GWL_EXSTYLE);
-  Require(mode.Enter()&&mode.active()&&!mode.pinned(),"real mini enter");
+  // One actual native trajectory, no mock timing. The review harness explicitly
+  // requests animation independent of host accessibility settings; production
+  // channel always checks SystemAllowsAnimation and Flutter reduceMotion.
+  auto state=mode.BeginEnter(true);
+  Require(state==EnterResult::pending&&mode.animating(),"actual asynchronous mini shrink started");
+  LONG previous_w=0,previous_h=0;unsigned distinct=0;const auto begin=GetTickCount64();
+  while(state==EnterResult::pending&&GetTickCount64()-begin<1000){
+   Pump();Sleep(15);state=mode.AdvanceEnter();Pump();
+   RECT stepped{};Require(GetWindowRect(subject,&stepped)!=FALSE,"observe actual intermediate HWND bounds");
+   const LONG width_now=stepped.right-stepped.left,height_now=stepped.bottom-stepped.top;
+   if(previous_w&&width_now!=previous_w&&height_now!=previous_h){Require(width_now<=previous_w&&height_now<=previous_h,"native shrink steps monotonically");++distinct;}
+   previous_w=width_now;previous_h=height_now;
+   Require(Foreground(subject),"native shrink did not change foreground");
+  }
+  Require(state==EnterResult::settled&&distinct>=2&&GetTickCount64()-begin>=kEnterDurationMs&&mode.active()&&!mode.pinned(),"real bounded multi-step mini shrink and settle");
+  std::cout<<"Observed "<<distinct<<" distinct native size steps over "<<GetTickCount64()-begin<<" ms"<<std::endl;
   Require((Style(subject,GWL_EXSTYLE)&WS_EX_TOPMOST)==0,"default no topmost");
   RECT frame{};Require(Visible(subject,&frame)&&Fits(frame,work),"mini inside work area");
+  RECT outer{};Require(GetWindowRect(subject,&outer)&&ClientMatchesOuter(subject,outer),"mini art exactly fills borderless client");
+  const LONG mw=outer.right-outer.left,mh=outer.bottom-outer.top;
+  Require(HasCassetteRegion(subject,mw,mh),"native window region equals shared cassette silhouette");
+  HRGN observed=CreateRectRgn(0,0,0,0);Require(observed&&GetWindowRgn(subject,observed)!=ERROR,"real native region present");
+  Require(!PtInRegion(observed,0,0)&&!PtInRegion(observed,mw-1,0)&&!PtInRegion(observed,0,mh-1)&&!PtInRegion(observed,mw-1,mh-1)&&PtInRegion(observed,mw/2,mh/2),"transparent outside corners and solid cassette center");DeleteObject(observed);
   Require(mode.Pin(true)&&(Style(subject,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0,"explicit pin");
   Require(mode.Pin(false)&&(Style(subject,GWL_EXSTYLE)&WS_EX_TOPMOST)==0,"explicit unpin");
   // While dummy owns foreground, automatic completion must restore without
@@ -79,7 +99,14 @@ int main(){
   auto after=Placement(subject);
   Require(RectSame(after.rcNormalPosition,normal.rcNormalPosition),"exact normal workspace placement restored");
   Require(Style(subject,GWL_STYLE)==style&&Style(subject,GWL_EXSTYLE)==ex,"exact original normal style/exstyle restored");
+  RegionSnapshot normal_region;Require(CaptureRegion(subject,&normal_region)&&!normal_region.present,"normal window region fully removed after restore");
   Require(mode.Restore(false),"idempotent restore");
+  // Abort a pending transition and verify no old timer/state mutates restored HWND.
+  Focus(subject);normal=Placement(subject);
+  Require(mode.BeginEnter(true)==EnterResult::pending,"second animated entry starts");
+  Sleep(20);Require(mode.AdvanceEnter()==EnterResult::pending,"second entry intermediate step");
+  Require(mode.CancelEnter()&&!mode.animating()&&!mode.active(),"cancel pending native shrink restores normal");
+  Require(mode.AdvanceEnter()==EnterResult::failed&&RectSame(normal.rcNormalPosition,Placement(subject).rcNormalPosition),"stale animation cannot mutate restored geometry");
   // Previous topmost is restored; mini default is still unpinned.
   Focus(subject);
   Require(SetWindowPos(subject,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)!=FALSE,"original topmost setup");
