@@ -6,7 +6,8 @@ param(
   [string]$ProjectDirectory = (Join-Path $env:RUNNER_TEMP 'cassettedrop-native-windows'),
   [string]$OutputDirectory = (Join-Path $PSScriptRoot 'output-windows'),
   [string]$IconPath = '',
-  [switch]$InstallerSmoke
+  [switch]$InstallerSmoke,
+  [switch]$VisualReviewOnly
 )
 $ErrorActionPreference='Stop'
 $SourceRoot=(Resolve-Path -LiteralPath $SourceRoot).Path
@@ -104,7 +105,7 @@ exit /b 0
   # Interactive desktop availability is a requirement, not a silent skip.
   Invoke-NativeReviewProcess $miniExe @() $work 'mini' 30000 'MINI_NATIVE_REVIEW_PASS'
 }
-Run-NativeBoundaryReviews
+if(!$VisualReviewOnly){Run-NativeBoundaryReviews}
 RunFlutter --version
 # Flutter Windows compilation below validates the required Windows SDK; skip unrelated Android doctor checks.
 RunFlutter create --platforms=windows --org=com.cassettedrop --project-name=mobile --no-pub $ProjectDirectory
@@ -297,6 +298,14 @@ try {
   RunFlutter pub get
   & python (Join-Path $SourceRoot 'collect-native-notices.py') $ProjectDirectory $SourceRoot
   if($LASTEXITCODE -ne 0){throw 'Resolved notice collection failed'}
+  if($VisualReviewOnly){
+    if($InstallerSmoke){throw 'Review-only mode cannot package or install'}
+    $reviewPng=Join-Path $env:RUNNER_TEMP 'cassettedrop-mini-visual.png'
+    & (Join-Path $SourceRoot 'run-mini-visual-probe.ps1') -ProjectDirectory $ProjectDirectory -PngPath $reviewPng
+    if(!(Test-Path -LiteralPath $reviewPng)){throw 'Actual native Mini visual review screenshot missing'}
+    Write-Host 'Review-only native output, no production installer or package generated'
+    return
+  }
   RunFlutter analyze --no-fatal-infos --no-fatal-warnings
   if(Test-Path 'test'){RunFlutter test}
   # Opt-in Flutter widget renders of actual application palettes/layouts. These

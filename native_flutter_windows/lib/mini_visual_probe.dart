@@ -24,7 +24,17 @@ class _VisualFixture extends StatefulWidget{
 class _VisualFixtureState extends State<_VisualFixture>{
   final api=const WindowsMiniWindowApi();
   Timer? _timeout;
-  @override void initState(){super.initState();WidgetsBinding.instance.addPostFrameCallback((_)async{
+  final _nativeEvents=<String>[];
+  static const _allowedNativeEvents={'review_enter_started','review_enter_pending','review_enter_immediate','review_timer_armed','review_tick_started','review_tick_pending','review_tick_settled','review_tick_failed','review_reply_start','review_reply_end','review_timer_failed'};
+  @override void initState(){super.initState();
+    WindowsMiniWindowApi.channel.setMethodCallHandler((call)async{
+      if(_allowedNativeEvents.contains(call.method)&&_nativeEvents.length<32){
+        _nativeEvents.add(call.method);
+        try{File('${widget.readyPath}.native-stage').writeAsStringSync(_nativeEvents.join('\n'),flush:true);}catch(_){}
+      }
+      return null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_)async{
     // Native first-frame show and foreground activation occur outside Dart's
     // first post-frame callback. The CI harness verifies this runner-owned
     // HWND is visible/non-iconic and explicitly foregrounded before allowing
@@ -34,11 +44,16 @@ class _VisualFixtureState extends State<_VisualFixture>{
     final clock=Stopwatch()..start();
     while(!await go.exists()&&clock.elapsed< const Duration(seconds:20)){await Future<void>.delayed(const Duration(milliseconds:100));if(!mounted)exit(4);}
     if(!await go.exists()){await stage.writeAsString('harness_foreground_timeout',flush:true);exit(5);}
+    await stage.writeAsString('go_seen',flush:true);
     await stage.writeAsString('native_enter_requested',flush:true);
-    if(!await api.enter()){await stage.writeAsString('native_enter_failed',flush:true);exit(3);}
+    bool entered;
+    try{entered=await api.enter().timeout(const Duration(seconds:6));}
+    on TimeoutException{await stage.writeAsString('native_enter_timeout',flush:true);exit(7);}
+    if(!entered){await stage.writeAsString('native_enter_failed',flush:true);exit(3);}
     await stage.writeAsString('native_enter_settled',flush:true);
     // Wait one rendered frame at the native size before reporting readiness.
-    try{await WidgetsBinding.instance.endOfFrame.timeout(const Duration(seconds:4));}on TimeoutException{await stage.writeAsString('render_frame_timeout',flush:true);await api.restore(userInitiated:false);exit(6);}
+    try{await WidgetsBinding.instance.endOfFrame.timeout(const Duration(seconds:4));}on TimeoutException{await stage.writeAsString('render_frame_timeout',flush:true);try{await api.restore(userInitiated:false).timeout(const Duration(seconds:2));}catch(_){}exit(6);}
+    await stage.writeAsString('render_frame_observed',flush:true);
     await Future<void>.delayed(const Duration(milliseconds:400));
     if(!mounted)exit(4);
     await File(widget.readyPath).writeAsString('MINI_VISUAL_FIXTURE_READY',flush:true);
@@ -55,5 +70,5 @@ class _VisualFixtureState extends State<_VisualFixture>{
       final width=math.min(box.maxWidth,box.maxHeight*202/96);
       return Center(child:SizedBox(width:width,height:width*96/202,child:content));
     }));
-  @override void dispose(){_timeout?.cancel();super.dispose();}
+  @override void dispose(){WindowsMiniWindowApi.channel.setMethodCallHandler(null);_timeout?.cancel();super.dispose();}
 }

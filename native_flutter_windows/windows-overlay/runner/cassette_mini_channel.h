@@ -35,7 +35,7 @@ class MiniWindowChannel : public std::enable_shared_from_this<MiniWindowChannel>
   try{
    if(message==WM_ENDSESSION&&wp){shutting_down_=true;KillTimer(owner_,kEnterFrameTimer);enter_result_.reset();return false;}
    if(message==WM_TIMER&&wp==kEnterFrameTimer){
-    if(enter_result_){const auto state=mini_.AdvanceEnter();if(state!=EnterResult::pending)CompleteEnter(state==EnterResult::settled);}
+    if(enter_result_){if(!trace_tick_){trace_tick_=true;Trace("review_tick_started");}const auto state=mini_.AdvanceEnter();if(state!=EnterResult::pending){Trace(state==EnterResult::settled?"review_tick_settled":"review_tick_failed");CompleteEnter(state==EnterResult::settled);}else if(!trace_pending_){trace_pending_=true;Trace("review_tick_pending");}}
     else KillTimer(owner_,kEnterFrameTimer);
     return true;
    }
@@ -97,10 +97,13 @@ class MiniWindowChannel : public std::enable_shared_from_this<MiniWindowChannel>
  std::unique_ptr<Result> enter_result_;
  void CompleteEnter(bool ok){
   KillTimer(owner_,kEnterFrameTimer);auto reply=std::move(enter_result_);
-  if(!closed_&&reply)reply->Success(Value(ok));
+  Trace("review_reply_start");if(!closed_&&reply)reply->Success(Value(ok));Trace("review_reply_end");
   if(!ok&&mini_.needs_restore())Event("recoveryRequired");
  }
  bool closed_=false,shutting_down_=false;
+ const bool trace_review_=GetEnvironmentVariableW(L"CASSETTEDROP_MINI_VISUAL_READY",nullptr,0)>0;
+ bool trace_tick_=false,trace_pending_=false;
+ void Trace(const char* stage){if(trace_review_)Event(stage);}
  void Event(const char* method){
   if(!closed_&&channel_)channel_->InvokeMethod(method,nullptr);
  }
@@ -118,13 +121,14 @@ class MiniWindowChannel : public std::enable_shared_from_this<MiniWindowChannel>
    if(method=="enter"){
     if(enter_result_){result->Success(Value(false));return;}
     bool reduce=false;Arg(call,"reduceMotion",&reduce);
+    trace_tick_=false;trace_pending_=false;Trace("review_enter_started");
     const auto state=mini_.BeginEnter(!reduce&&SystemAllowsAnimation());
     if(state==EnterResult::pending){
-     enter_result_=std::move(result);
-     if(!SetTimer(owner_,kEnterFrameTimer,15,nullptr)){mini_.CancelEnter();CompleteEnter(false);}
+     Trace("review_enter_pending");enter_result_=std::move(result);
+     if(!SetTimer(owner_,kEnterFrameTimer,15,nullptr)){Trace("review_timer_failed");mini_.CancelEnter();CompleteEnter(false);}else Trace("review_timer_armed");
      return;
     }
-    ok=state==EnterResult::settled;
+    Trace("review_enter_immediate");ok=state==EnterResult::settled;
    }
    else if(method=="restore"){
     bool user=false;if(Arg(call,"userInitiated",&user)){

@@ -6,8 +6,8 @@ if($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP){throw 'Mini visual revi
 $ProjectDirectory=(Resolve-Path -LiteralPath $ProjectDirectory).Path
 $PngPath=[IO.Path]::GetFullPath($PngPath)
 $ready=$PngPath+'.ready'
-$waiting=$ready+'.waiting';$go=$ready+'.go';$stage=$ready+'.stage'
-foreach($p in @($PngPath,$ready,$waiting,$go,$stage)){if(Test-Path -LiteralPath $p){throw 'Choose fresh screenshot artifact path'}}
+$waiting=$ready+'.waiting';$go=$ready+'.go';$stage=$ready+'.stage';$nativeStage=$ready+'.native-stage'
+foreach($p in @($PngPath,$ready,$waiting,$go,$stage,$nativeStage)){if(Test-Path -LiteralPath $p){throw 'Choose fresh screenshot artifact path'}}
 if(!(Test-Path (Join-Path $ProjectDirectory 'lib\mini_visual_probe.dart'))){throw 'Mini review entrypoint missing'}
 Push-Location $ProjectDirectory
 $proc=$null;$sentinel=$null;$bitmap=$null;$graphics=$null
@@ -40,6 +40,9 @@ public static class MiniVisualNative{
  [DllImport("user32.dll")]public static extern IntPtr WindowFromPoint(POINT p);
  [DllImport("user32.dll")]public static extern IntPtr GetAncestor(IntPtr w,uint flags);
  [DllImport("user32.dll")]public static extern int GetWindowRgn(IntPtr w,IntPtr r);
+ [DllImport("user32.dll",SetLastError=true)]public static extern IntPtr SendMessageTimeout(IntPtr w,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+ public static bool Responsive(IntPtr w){UIntPtr result;return SendMessageTimeout(w,0,IntPtr.Zero,IntPtr.Zero,2,100,out result)!=IntPtr.Zero;}
+ public static bool HasRegion(IntPtr w){IntPtr r=CreateRectRgn(0,0,0,0);if(r==IntPtr.Zero)return false;try{return GetWindowRgn(w,r)!=0;}finally{DeleteObject(r);}}
  [DllImport("gdi32.dll")]public static extern IntPtr CreateRectRgn(int l,int t,int r,int b);
  [DllImport("gdi32.dll")]public static extern bool PtInRegion(IntPtr r,int x,int y);
  [DllImport("gdi32.dll")]public static extern bool DeleteObject(IntPtr r);
@@ -84,17 +87,37 @@ public static class MiniVisualNative{
   }
   if([MiniVisualNative]::GetForegroundWindow() -ne $hwnd){throw 'Review HWND is not foreground before native enter'}
   Write-Host 'PASS actual owned normal Flutter HWND visible, title and foreground ready'
+  function SafeVisualStage {
+    $label='unknown'
+    try{if(Test-Path -LiteralPath $stage){$candidate=(Get-Content -LiteralPath $stage -Raw).Trim();if($candidate -match '^[a-z_]{1,60}$'){$label=$candidate}}}catch{}
+    return $label
+  }
+  function ReportVisualStage {
+    $label=SafeVisualStage
+    $native=@()
+    try{if(Test-Path -LiteralPath $nativeStage){$native=@(Get-Content -LiteralPath $nativeStage | Select-Object -Last 32 | Where-Object {$_ -match '^review_[a-z_]{1,50}$'})}}catch{}
+    $owned=[uint32]0
+    [MiniVisualNative]::GetWindowThreadProcessId($hwnd,[ref]$owned)|Out-Null
+    if($owned -ne $proc.Id){Write-Host "Mini review stage $label; native events: $($native -join ', '); HWND no longer owned/alive";return}
+    $bounds=[MiniVisualNative+RECT]::new()
+    $geometry=if([MiniVisualNative]::GetWindowRect($hwnd,[ref]$bounds)){"$($bounds.R-$bounds.L)x$($bounds.B-$bounds.T)"}else{'unavailable'}
+    $responsive=[MiniVisualNative]::Responsive($hwnd)
+    $region=[MiniVisualNative]::HasRegion($hwnd)
+    $foreground=[MiniVisualNative]::GetForegroundWindow() -eq $hwnd
+    Write-Host "Mini review stage $label; native events: $($native -join ', '); geometry $geometry; responsive=$responsive; region=$region; foreground=$foreground"
+  }
   [IO.File]::WriteAllText($go,'MINI_VISUAL_GO')
-  $deadline.Restart()
+  $deadline.Restart();$lastReport=-1000
   while(!(Test-Path -LiteralPath $ready) -and $deadline.ElapsedMilliseconds -lt 15000){
     if($proc.HasExited){
-      $failure=if(Test-Path -LiteralPath $stage){(Get-Content -LiteralPath $stage -Raw).Trim()}else{'unknown'}
-      if($failure -notmatch '^[a-z_]{1,60}$'){$failure='unknown'}
-      throw "Mini fixture terminated after normal readiness: exit $($proc.ExitCode), stage $failure"
+      ReportVisualStage
+      throw "Mini fixture terminated after normal readiness: exit $($proc.ExitCode), stage $(SafeVisualStage)"
     }
+    if($deadline.ElapsedMilliseconds-$lastReport -ge 1000){ReportVisualStage;$lastReport=$deadline.ElapsedMilliseconds}
     Start-Sleep -Milliseconds 100
   }
-  if(!(Test-Path -LiteralPath $ready)){throw 'Real Mini fixture did not confirm native entry after normal readiness'}
+  if(!(Test-Path -LiteralPath $ready)){ReportVisualStage;throw 'Real Mini fixture did not confirm native entry after normal readiness'}
+  ReportVisualStage
   if((Get-Content -LiteralPath $ready -Raw).Trim() -ne 'MINI_VISUAL_FIXTURE_READY'){throw 'Unexpected Mini fixture readiness marker'}
   $proc.Refresh()
   if($proc.MainWindowHandle -ne $hwnd){throw 'Mini did not preserve the existing native HWND'}

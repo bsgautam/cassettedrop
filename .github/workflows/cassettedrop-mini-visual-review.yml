@@ -1,0 +1,47 @@
+name: CassetteDrop Mini visual review only
+on:
+  push:
+    branches: [native-mini-visual-review-preview]
+permissions:
+  contents: read
+jobs:
+  mini-visual-review:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate PowerShell parser first
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($relative in @('native_flutter_windows/build-windows.ps1','native_flutter_windows/run-mini-visual-probe.ps1')){
+            $tokens=$null;$errors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE $relative),[ref]$tokens,[ref]$errors)|Out-Null
+            if($errors.Count){$errors|Format-List|Out-String|Write-Host;throw 'Review PowerShell parse failed'}
+          }
+      - name: Verify and install exact official Flutter SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $archive=Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          $url='https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.4-stable.zip'
+          curl.exe --fail --location --retry 2 --output $archive $url
+          if($LASTEXITCODE -ne 0){throw 'Flutter SDK download failed'}
+          $actual=(Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if($actual -ne 'e0a7cffff696d6ecb906d4d67b1366a2b35889927f833c47aa994266693bece2'){throw 'Official Flutter SDK SHA256 mismatch'}
+          $sdk=Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+          Expand-Archive $archive -DestinationPath $sdk
+          (Join-Path $sdk 'flutter\bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          'FLUTTER_SUPPRESS_ANALYTICS=true' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Run actual Mini native visual review only
+        shell: pwsh
+        run: |
+          $root=Join-Path $env:GITHUB_WORKSPACE 'native_flutter_windows'
+          & "$root/build-windows.ps1" -SourceRoot $root -VisualReviewOnly
+      - name: Upload private review artifact only
+        uses: actions/upload-artifact@v4
+        with:
+          name: CassetteDrop-Mini-native-review-only
+          path: ${{ runner.temp }}/cassettedrop-mini-visual.png
+          if-no-files-found: error
+          retention-days: 3
