@@ -6,3 +6,9 @@
 
 /* Recognizable cassette-only identity: no decorative bubbles. */
 .logomark{width:47px;height:34px;flex:none}.logomark svg{width:100%;height:100%}.hero-orb{height:90%;width:48%;display:flex;flex-direction:column;justify-content:center;align-items:center}.hero-cassette{width:100%;height:auto;filter:drop-shadow(0 3px 28px #7dcec82b)}.cassette-tags{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:-20px}.cassette-tags span{font-size:11px;letter-spacing:2px;padding:6px 12px;border-radius:5px;background:#162c43;border:1px solid #44617c;color:#b6d4ec}.spool{transform-box:view-box}.hero-cassette .spool{animation:spin 19s linear infinite}.hero-cassette .spool2{animation-duration:23s}.active .spool{animation:spin 1.2s linear infinite}.active .spool2{animation-duration:1.8s}.bubblezone svg{width:100%;height:auto;filter:drop-shadow(0 0 15px #81e7e540)}@keyframes spin{to{transform:rotate(360deg)}}@media(max-width:760px){.hero-orb{width:55%;right:-13%;height:180px;top:2%;opacity:.35}.cassette-tags{display:none}.hero h1{position:relative}}@media(prefers-reduced-motion:reduce){.spool{animation:none!important}}
+
+/* Landing information and legal navigation retain the existing palette. */
+#how-it-works a,#install .micro a,.footer-links a{color:#a1efe7;text-underline-offset:3px}.footer-links{display:flex;flex-wrap:wrap;gap:0 6px;align-items:center}.footer-links a:focus-visible,#how-it-works a:focus-visible,#install .micro a:focus-visible{outline:2px solid #9cefe4;outline-offset:3px}
+
+/* Keep the desktop headline and decorative cassette in separate columns. */
+@media(min-width:761px){.hero h1{max-width:52%;font-size:clamp(52px,6vw,84px);letter-spacing:-4px}.hero p{max-width:min(490px,48%)}.hero-orb{width:43%;right:0;z-index:0}}
