@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Checkout reviewed source
-        uses: actions/checkout@11bd71901bbe5b1630ceae73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
       - name: Install pinned official Flutter
@@ -39,7 +39,7 @@ jobs:
           flutter --version
           bash native_flutter/build-android.sh
       - name: Upload test-signed ARM64 APK and verification metadata
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: CassetteDrop-Flutter-Android-arm64
           path: native_flutter/output/
