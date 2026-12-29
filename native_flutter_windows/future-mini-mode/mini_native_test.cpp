@@ -9,6 +9,12 @@ using namespace cassette_mini;
 namespace{
 MiniWindow* mini=nullptr;
 HWND subject=nullptr;
+constexpr UINT kReviewStart=WM_APP+0x342;
+constexpr UINT_PTR kReviewTimer=0xCA56;
+EnterResult queued_result=EnterResult::failed;
+unsigned queued_frames=0,distinct_sizes=0;
+LONG last_width=0,last_height=0;
+bool trajectory_ok=true;
 void Require(bool v,const char* name){if(!v)throw std::runtime_error(name);std::cout<<"PASS "<<name<<std::endl;}
 bool RectSame(const RECT& a,const RECT& b){
  return a.left==b.left&&a.top==b.top&&a.right==b.right&&a.bottom==b.bottom;
@@ -16,6 +22,8 @@ bool RectSame(const RECT& a,const RECT& b){
 void Pump(){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}}
 LRESULT CALLBACK Proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
  if(mini&&w==subject){
+  if(m==kReviewStart){queued_result=mini->BeginEnter(wp!=0);if(queued_result==EnterResult::pending&&!SetTimer(w,kReviewTimer,15,nullptr)){mini->CancelEnter();queued_result=EnterResult::failed;}return 0;}
+  if(m==WM_TIMER&&wp==kReviewTimer){queued_result=mini->AdvanceEnter();++queued_frames;RECT r{};if(!GetWindowRect(w,&r)||!Foreground(w))trajectory_ok=false;else{const LONG width=r.right-r.left,height=r.bottom-r.top;if(last_width&&(width!=last_width||height!=last_height)){if(width>last_width+1||height>last_height+1)trajectory_ok=false;++distinct_sizes;}last_width=width;last_height=height;}if(queued_result!=EnterResult::pending)KillTimer(w,kReviewTimer);return 0;}
   if(m==WM_GETMINMAXINFO&&mini->MinMax(lp))return 0;
   if(m==WM_DPICHANGED&&mini->DpiChanged(wp,lp))return 0;
   if(m==WM_ACTIVATE)mini->Activated(wp);
@@ -66,22 +74,13 @@ int main(){
   Require(SetWindowPos(subject,nullptr,work.left+20,work.top+20,width-40,height-40,SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,"user resized window setup");
   Pump();
   auto normal=Placement(subject);auto style=Style(subject,GWL_STYLE),ex=Style(subject,GWL_EXSTYLE);
-  // One actual native trajectory, no mock timing. The review harness explicitly
-  // requests animation independent of host accessibility settings; production
-  // channel always checks SystemAllowsAnimation and Flutter reduceMotion.
-  auto state=mode.BeginEnter(true);
-  Require(state==EnterResult::pending&&mode.animating(),"actual asynchronous mini shrink started");
-  LONG previous_w=0,previous_h=0;unsigned distinct=0;const auto begin=GetTickCount64();
-  while(state==EnterResult::pending&&GetTickCount64()-begin<1000){
-   Pump();Sleep(15);state=mode.AdvanceEnter();Pump();
-   RECT stepped{};Require(GetWindowRect(subject,&stepped)!=FALSE,"observe actual intermediate HWND bounds");
-   const LONG width_now=stepped.right-stepped.left,height_now=stepped.bottom-stepped.top;
-   if(previous_w&&width_now!=previous_w&&height_now!=previous_h){Require(width_now<=previous_w&&height_now<=previous_h,"native shrink steps monotonically");++distinct;}
-   previous_w=width_now;previous_h=height_now;
-   Require(Foreground(subject),"native shrink did not change foreground");
-  }
-  Require(state==EnterResult::settled&&distinct>=2&&GetTickCount64()-begin>=kEnterDurationMs&&mode.active()&&!mode.pinned(),"real bounded multi-step mini shrink and settle");
-  std::cout<<"Observed "<<distinct<<" distinct native size steps over "<<GetTickCount64()-begin<<" ms"<<std::endl;
+  // Real queued WM_APP + WM_TIMER dispatch, no direct Advance loop.
+  queued_result=EnterResult::pending;queued_frames=distinct_sizes=0;last_width=last_height=0;trajectory_ok=true;
+  const auto begin=GetTickCount64();
+  Require(PostMessageW(subject,kReviewStart,1,0)!=FALSE,"actual asynchronous mini start posted");
+  while(queued_result==EnterResult::pending&&GetTickCount64()-begin<2500){Pump();Sleep(8);}
+  Require(queued_result==EnterResult::settled&&queued_frames>=4&&distinct_sizes>=2&&trajectory_ok&&GetTickCount64()-begin>=kEnterDurationMs&&mode.active()&&!mode.pinned(),"real message-pumped multi-step mini shrink and settle");
+  std::cout<<"Observed "<<distinct_sizes<<" distinct native size steps in "<<queued_frames<<" real timer messages over "<<GetTickCount64()-begin<<" ms"<<std::endl;
   Require((Style(subject,GWL_EXSTYLE)&WS_EX_TOPMOST)==0,"default no topmost");
   RECT frame{};Require(Visible(subject,&frame)&&Fits(frame,work),"mini inside work area");
   RECT outer{};Require(GetWindowRect(subject,&outer)&&ClientMatchesOuter(subject,outer),"mini art exactly fills borderless client");
@@ -107,6 +106,11 @@ int main(){
   Sleep(20);Require(mode.AdvanceEnter()==EnterResult::pending,"second entry intermediate step");
   Require(mode.CancelEnter()&&!mode.animating()&&!mode.active(),"cancel pending native shrink restores normal");
   Require(mode.AdvanceEnter()==EnterResult::failed&&RectSame(normal.rcNormalPosition,Placement(subject).rcNormalPosition),"stale animation cannot mutate restored geometry");
+  queued_result=EnterResult::pending;queued_frames=distinct_sizes=0;last_width=last_height=0;trajectory_ok=true;
+  Require(PostMessageW(subject,kReviewStart,0,0)!=FALSE,"post reduced-motion entry");
+  const auto immediate_begin=GetTickCount64();while(queued_result==EnterResult::pending&&GetTickCount64()-immediate_begin<2500){Pump();Sleep(8);}
+  Require(queued_result==EnterResult::settled&&queued_frames>=4&&trajectory_ok&&mode.active(),"reduced-motion geometry and clip settled through real messages");
+  Require(mode.Restore(true)&&RectSame(normal.rcNormalPosition,Placement(subject).rcNormalPosition),"reduced-motion restore exact geometry");
   // Previous topmost is restored; mini default is still unpinned.
   Focus(subject);
   Require(SetWindowPos(subject,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)!=FALSE,"original topmost setup");

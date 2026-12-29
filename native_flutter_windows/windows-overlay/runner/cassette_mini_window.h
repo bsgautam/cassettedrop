@@ -10,6 +10,8 @@
 #include <cmath>
 #include <optional>
 #include <vector>
+#include <functional>
+#include <utility>
 
 namespace cassette_mini {
 struct MiniRect { LONG x,y,width,height; };
@@ -77,7 +79,8 @@ inline HRGN FittedCassetteRegion(LONG width,LONG height){
 inline bool ApplyFittedCassetteRegion(HWND hwnd,LONG width,LONG height){
  HRGN r=FittedCassetteRegion(width,height);
  if(!r)return false;
- if(!SetWindowRgn(hwnd,r,TRUE)){DeleteObject(r);return false;}
+ if(!SetWindowRgn(hwnd,r,FALSE)){DeleteObject(r);return false;}
+ RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
  return true;
 }
 constexpr ULONGLONG kEnterDurationMs=180;
@@ -102,7 +105,8 @@ inline bool ClientMatchesOuter(HWND hwnd,const RECT& outer){
 inline bool ApplyCassetteRegion(HWND hwnd,LONG width,LONG height){
  HRGN r=CassetteRegion(width,height);
  if(!r)return false;
- if(!SetWindowRgn(hwnd,r,TRUE)){DeleteObject(r);return false;}
+ if(!SetWindowRgn(hwnd,r,FALSE)){DeleteObject(r);return false;}
+ RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
  return true; // Windows owns r after success.
 }
 inline bool HasCassetteRegion(HWND hwnd,LONG width,LONG height){
@@ -130,87 +134,91 @@ inline bool CaptureRegion(HWND hwnd,RegionSnapshot* out){
  DeleteObject(temp);out->present=ok;return ok;
 }
 inline bool RestoreRegion(HWND hwnd,const RegionSnapshot& value){
- if(!value.present)return SetWindowRgn(hwnd,nullptr,TRUE)!=0;
+ if(!value.present)return SetWindowRgn(hwnd,nullptr,FALSE)!=0;
  if(value.bytes.empty())return false;
  HRGN r=ExtCreateRegion(nullptr,static_cast<DWORD>(value.bytes.size()),
       reinterpret_cast<const RGNDATA*>(value.bytes.data()));
  if(!r)return false;
- if(!SetWindowRgn(hwnd,r,TRUE)){DeleteObject(r);return false;}
+ if(!SetWindowRgn(hwnd,r,FALSE)){DeleteObject(r);return false;}
  return true;
 }
 class MiniWindow {
  public:
- explicit MiniWindow(HWND hwnd):hwnd_(hwnd){}
+ explicit MiniWindow(HWND hwnd,std::function<void(const char*)> trace={}):hwnd_(hwnd),trace_(std::move(trace)){}
  bool active()const{return active_;}
  bool pinned()const{return pinned_;}
  bool needs_restore()const{return snapshot_.has_value()&&!deferred_maximize_;}
- bool Enter(){return BeginEnter(false)==EnterResult::settled;}
+ // Standalone fixture convenience only. Production posts each phase.
+ bool Enter(){auto result=BeginEnter(false);for(int i=0;i<5&&result==EnterResult::pending;++i)result=AdvanceEnter();return result==EnterResult::settled;}
  bool animating()const{return animating_;}
  EnterResult BeginEnter(bool animate){
   if(busy_)return EnterResult::failed;
   if(active_)return CheckMini()?EnterResult::settled:EnterResult::failed;
   if(snapshot_||!Usable()||IsIconic(hwnd_)||!IsWindowVisible(hwnd_)||!Foreground(hwnd_))return EnterResult::failed;
+  Trace("review_snapshot_start");
   Snapshot snap;
   if(!GetWindowPlacement(hwnd_,&snap.placement)||!GetLong(hwnd_,GWL_STYLE,&snap.style)||
      !GetLong(hwnd_,GWL_EXSTYLE,&snap.exstyle)||!GetWindowRect(hwnd_,&snap.outer)||!CaptureRegion(hwnd_,&snap.region))return EnterResult::failed;
   if((snap.style&WS_CHILD)!=0)return EnterResult::failed;
-  snap.maximized=IsZoomed(hwnd_)!=FALSE;
-  snap.topmost=(snap.exstyle&WS_EX_TOPMOST)!=0;
+  snap.maximized=IsZoomed(hwnd_)!=FALSE;snap.topmost=(snap.exstyle&WS_EX_TOPMOST)!=0;
   const auto monitor=MonitorFromWindow(hwnd_,MONITOR_DEFAULTTONEAREST);
   RECT work{};const UINT dpi=GetDpiForWindow(hwnd_);
-  if(!Work(monitor,&work)||!Geometry(work,dpi))return EnterResult::failed;
+  if(!Work(monitor,&work))return EnterResult::failed;
+  const auto geometry=Geometry(work,dpi);if(!geometry)return EnterResult::failed;
   snapshot_=snap;busy_=true;active_=true;pinned_=false;monitor_=monitor;
-  bool ok=true;
-  if(snap.maximized){
-   // Explicit entry from an already foreground window. Restore first so saved
-   // maximized placement remains meaningful; never activate a background window.
-   ShowWindow(hwnd_,SW_RESTORE);
-   ok=!IsZoomed(hwnd_)&&!IsIconic(hwnd_)&&Foreground(hwnd_);
-  }
-  if(ok&&animate&&!snap.maximized){
-   // Start at the existing physical rectangle; use the live centered aspect-fit
-   // cassette shape while moving. Never block the Flutter platform thread.
-   animating_=true;transition_start_=snap.outer;transition_monitor_=monitor;transition_dpi_=dpi;transition_work_=work;transition_target_=*Geometry(work,dpi);
-   ok=ApplyMiniStyle()&&SetWindowPos(hwnd_,HWND_NOTOPMOST,snap.outer.left,snap.outer.top,
-        snap.outer.right-snap.outer.left,snap.outer.bottom-snap.outer.top,
-        SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOOWNERZORDER)!=FALSE&&GetWindowRect(hwnd_,&transition_start_)&&
-        ClientMatchesOuter(hwnd_,transition_start_)&&ApplyFittedCassetteRegion(hwnd_,transition_start_.right-transition_start_.left,transition_start_.bottom-transition_start_.top);
-   if(ok){transition_tick_=GetTickCount64();return EnterResult::pending;}
-   animating_=false;
-  }else if(ok)ok=ApplyMiniStyle()&&Place(monitor,dpi,true)&&CheckMini();
-  busy_=false;
-  if(ok)return EnterResult::settled;
-  // Entry failed. Roll back the original placement/styles, retaining snapshot
-  // for retry if a Win32 failure prevents a complete rollback.
-  Restore(true);
-  return EnterResult::failed;
+  // Broad min/max transition is active BEFORE any style/frame calls.
+  animating_=true;transition_start_=snap.outer;transition_monitor_=monitor;
+  transition_dpi_=dpi;transition_work_=work;transition_target_=*geometry;
+  transition_motion_=animate&&!snap.maximized;transition_first_frame_=true;
+  transition_final_frame_=false;transition_tick_=0;transition_phase_=TransitionPhase::prepare;
+  Trace("review_snapshot_ready");return EnterResult::pending;
  }
  EnterResult AdvanceEnter(){
   if(!animating_)return EnterResult::failed;
   RECT current_work{};
   if(!Usable()||IsIconic(hwnd_)||!Foreground(hwnd_)||GetDpiForWindow(hwnd_)!=transition_dpi_||
-     !Work(transition_monitor_,&current_work)||!EqualRect(&current_work,&transition_work_)){
-   CancelEnter();return EnterResult::failed;
-  }
-  const auto elapsed=GetTickCount64()-transition_tick_;
+     !Work(transition_monitor_,&current_work)||!EqualRect(&current_work,&transition_work_))return FailEnter();
   bool ok=false;
-  if(elapsed>=kEnterDurationMs){
-   animating_=false;
-   ok=Place(transition_monitor_,transition_dpi_,true)&&CheckMini();busy_=false;
-   if(ok)return EnterResult::settled;
-   Restore(false);return EnterResult::failed;
+  if(transition_phase_==TransitionPhase::prepare){
+   Trace("review_style_start");
+   if(snapshot_&&snapshot_->maximized){ShowWindow(hwnd_,SW_RESTORE);if(IsZoomed(hwnd_)||IsIconic(hwnd_)||!Foreground(hwnd_))return FailEnter();}
+   adjusting_=true;ok=ApplyMiniStyle()&&SetWindowRgn(hwnd_,nullptr,FALSE)!=0;adjusting_=false;
+   if(!ok)return FailEnter();
+   transition_phase_=TransitionPhase::position;Trace("review_style_ready");return EnterResult::pending;
   }
-  const auto next=InterpolateEnter(transition_start_,transition_target_,elapsed);
-  adjusting_=true;
-  ok=SetWindowPos(hwnd_,nullptr,next.x,next.y,next.width,next.height,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER)!=FALSE;
-  RECT actual{};
-  if(ok)ok=GetWindowRect(hwnd_,&actual)&&ClientMatchesOuter(hwnd_,actual)&&
-    ApplyFittedCassetteRegion(hwnd_,actual.right-actual.left,actual.bottom-actual.top);
-  adjusting_=false;
-  if(!ok){CancelEnter();return EnterResult::failed;}
-  return EnterResult::pending;
+  if(transition_phase_==TransitionPhase::position){
+   const auto elapsed=transition_tick_?GetTickCount64()-transition_tick_:0;
+   const bool first=transition_first_frame_;
+   transition_final_frame_=!transition_motion_||(!first&&elapsed>=kEnterDurationMs);
+   const auto next=transition_final_frame_?transition_target_:InterpolateEnter(transition_start_,transition_target_,elapsed);
+   Trace("review_position_start");adjusting_=true;
+   ok=SetMiniPosition(next.x,next.y,next.width,next.height,first);adjusting_=false;
+   if(!ok)return FailEnter();
+   RECT actual{};if(!GetWindowRect(hwnd_,&actual)||!ClientMatchesOuter(hwnd_,actual))return FailEnter();
+   if(transition_final_frame_){
+    auto close=[](LONG a,LONG b){return std::abs(static_cast<long long>(a)-b)<=3;};
+    if(!Fits(actual,transition_work_)||!close(actual.left,next.x)||!close(actual.top,next.y)||
+       !close(actual.right-actual.left,next.width)||!close(actual.bottom-actual.top,next.height))return FailEnter();
+   }
+   transition_phase_=TransitionPhase::region;Trace("review_position_ready");return EnterResult::pending;
+  }
+  if(transition_phase_==TransitionPhase::region){
+   Trace("review_region_start");RECT actual{};adjusting_=true;
+   ok=GetWindowRect(hwnd_,&actual)&&ClientMatchesOuter(hwnd_,actual);
+   if(ok){const LONG width=actual.right-actual.left,height=actual.bottom-actual.top;
+    ok=transition_final_frame_?ApplyCassetteRegion(hwnd_,width,height):ApplyFittedCassetteRegion(hwnd_,width,height);}
+   adjusting_=false;if(!ok)return FailEnter();Trace("review_region_ready");
+   if(transition_final_frame_)transition_phase_=TransitionPhase::verify;
+   else{if(transition_first_frame_){transition_tick_=GetTickCount64();transition_first_frame_=false;}transition_phase_=TransitionPhase::position;}
+   return EnterResult::pending;
+  }
+  if(transition_phase_==TransitionPhase::verify){
+   if(!CheckMini()||!Foreground(hwnd_))return FailEnter();
+   animating_=false;busy_=false;monitor_=transition_monitor_;Trace("review_verify_ready");return EnterResult::settled;
+  }
+  return FailEnter();
  }
- bool CancelEnter(){if(!animating_)return !active_;animating_=false;busy_=false;return Restore(false);}
+ bool CancelEnter(){if(!animating_)return !active_;animating_=false;busy_=false;Trace("review_rollback");return Restore(false);}
  bool Pin(bool pin){
   if(!active_||busy_||!Usable()||IsIconic(hwnd_))return false;
   if(pinned_==pin)return true;
@@ -307,6 +315,12 @@ class MiniWindow {
   bool maximized=false,topmost=false;
  };
  HWND hwnd_=nullptr;
+ std::function<void(const char*)> trace_;
+ void Trace(const char* label)const noexcept{if(trace_)try{trace_(label);}catch(...){}}
+ EnterResult FailEnter(){CancelEnter();return EnterResult::failed;}
+ enum class TransitionPhase {prepare,position,region,verify};
+ TransitionPhase transition_phase_=TransitionPhase::prepare;
+ bool transition_motion_=false,transition_first_frame_=true,transition_final_frame_=false;
  std::optional<Snapshot> snapshot_;
  HMONITOR monitor_=nullptr;
  bool active_=false,pinned_=false,busy_=false,adjusting_=false,deferred_maximize_=false,animating_=false;
@@ -318,8 +332,18 @@ class MiniWindow {
   if(!snapshot_)return false;
   auto style=(snapshot_->style&~static_cast<LONG_PTR>(WS_CAPTION|WS_THICKFRAME|WS_MAXIMIZEBOX|WS_MINIMIZEBOX|WS_SYSMENU|WS_MAXIMIZE|WS_MINIMIZE))|static_cast<LONG_PTR>(WS_POPUP);
   // Keep original taskbar/Alt-Tab exstyle, except topmost controlled explicitly.
-  const auto ex=snapshot_->exstyle&~static_cast<LONG_PTR>(WS_EX_TOPMOST|WS_EX_CLIENTEDGE|WS_EX_WINDOWEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME);
+  LONG_PTR current_ex=0;if(!GetLong(hwnd_,GWL_EXSTYLE,&current_ex))return false;
+  auto ex=snapshot_->exstyle&~static_cast<LONG_PTR>(WS_EX_TOPMOST|WS_EX_CLIENTEDGE|WS_EX_WINDOWEDGE|WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME);
+  // WS_EX_TOPMOST is controlled only by SetWindowPos, not style writes.
+  ex|=current_ex&WS_EX_TOPMOST;
   return SetLong(hwnd_,GWL_STYLE,style)&&SetLong(hwnd_,GWL_EXSTYLE,ex);
+ }
+ bool SetMiniPosition(LONG x,LONG y,LONG width,LONG height,bool frame_changed){
+  LONG_PTR ex=0;if(!GetLong(hwnd_,GWL_EXSTYLE,&ex))return false;
+  const bool current_topmost=(ex&WS_EX_TOPMOST)!=0;
+  const bool z_change=current_topmost!=pinned_;
+  const UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER|(frame_changed?SWP_FRAMECHANGED:0)|(z_change?0:SWP_NOZORDER);
+  return SetWindowPos(hwnd_,z_change?(pinned_?HWND_TOPMOST:HWND_NOTOPMOST):nullptr,x,y,width,height,flags)!=FALSE;
  }
  bool Place(HMONITOR monitor,UINT dpi,bool frame_changed){
   RECT work{};if(!Work(monitor,&work))return false;
@@ -327,41 +351,23 @@ class MiniWindow {
   if(IsIconic(hwnd_)){monitor_=monitor;return true;}
   const auto r=*desired;
   adjusting_=true;
-  UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
-  if(frame_changed)flags|=SWP_FRAMECHANGED;
-  else flags|=SWP_NOZORDER;
-  // A stale region at old DPI can give DWM stale visible bounds. Remove it without redraw before resizing.
+  // Never wait for the compositor/next Present on Flutter's platform thread.
+  // Microsoft documents DwmFlush as blocking until outstanding DirectX surface
+  // updates present; Flutter needs this same thread for resize/frame handling.
+  // A borderless client uses exactly its Win32 outer bounds; the region,
+  // geometry and hit-test can be verified synchronously without a DWM wait.
   bool ok=SetWindowRgn(hwnd_,nullptr,FALSE)!=0;
-  if(ok)ok=SetWindowPos(hwnd_,frame_changed?(pinned_?HWND_TOPMOST:HWND_NOTOPMOST):nullptr,
-     r.x,r.y,r.width,r.height,flags)!=FALSE;
+  if(ok)ok=SetMiniPosition(r.x,r.y,r.width,r.height,frame_changed);
+  RECT outer{};
   if(ok){
-   // DWM visible frame can differ from outer rect by invisible borders.
-   DwmFlush();
-   RECT outer{},visible{};
-   if(!GetWindowRect(hwnd_,&outer)||!Visible(hwnd_,&visible))ok=false;
-   if(ok){
-    const LONG ml=visible.left-outer.left,mt=visible.top-outer.top;
-    const LONG mr=outer.right-visible.right,mb=outer.bottom-visible.bottom;
-    if(ml||mt||mr||mb){
-     ok=SetWindowPos(hwnd_,nullptr,r.x-ml,r.y-mt,r.width+ml+mr,r.height+mt+mb,
-      SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER)!=FALSE;
-     if(ok){DwmFlush();ok=Visible(hwnd_,&visible);}
-    }
-    if(ok){
-     // Refuse nominal success if composition/OS constrained geometry outside target.
-     constexpr LONG tolerance=3;
-     auto within_tolerance=[&](LONG a,LONG b){return std::abs(static_cast<long long>(a)-b)<=tolerance;};
-     ok=Fits(visible,work)&&within_tolerance(visible.right-visible.left,r.width)&&within_tolerance(visible.bottom-visible.top,r.height)&&
-       within_tolerance(visible.left,r.x)&&within_tolerance(visible.top,r.y);
-    }
-   }
+   constexpr LONG tolerance=3;
+   auto within_tolerance=[&](LONG a,LONG b){return std::abs(static_cast<long long>(a)-b)<=tolerance;};
+   ok=GetWindowRect(hwnd_,&outer)&&ClientMatchesOuter(hwnd_,outer)&&Fits(outer,work)&&
+      within_tolerance(outer.left,r.x)&&within_tolerance(outer.top,r.y)&&
+      within_tolerance(outer.right-outer.left,r.width)&&within_tolerance(outer.bottom-outer.top,r.height);
   }
-  if(ok){
-   RECT final_outer{};
-   ok=GetWindowRect(hwnd_,&final_outer)&&ClientMatchesOuter(hwnd_,final_outer)&&
-      ApplyCassetteRegion(hwnd_,final_outer.right-final_outer.left,final_outer.bottom-final_outer.top)&&
-      HasCassetteRegion(hwnd_,final_outer.right-final_outer.left,final_outer.bottom-final_outer.top);
-  }
+  if(ok)ok=ApplyCassetteRegion(hwnd_,outer.right-outer.left,outer.bottom-outer.top)&&
+      HasCassetteRegion(hwnd_,outer.right-outer.left,outer.bottom-outer.top);
   if(ok)monitor_=monitor;adjusting_=false;return ok;
  }
  bool CheckMini()const{
