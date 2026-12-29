@@ -18,7 +18,7 @@ void main(){
     await tester.tap(find.text('Credits'));await tester.pumpAndSettle();
     expect(tester.takeException(),isNull,reason:'Credits layout');
     expect(find.text('Credits & About').hitTestable(),findsOneWidget);
-    expect(find.text('Version 0.1.6 • Native Android'),findsOneWidget);
+    expect(find.text('Version 0.1.7 • Native Android'),findsOneWidget);
     expect(find.text('© 2026 Bhopendra Singh Gautam'),findsOneWidget);
     expect(find.text('Choose files'),findsNothing);
     await tester.scrollUntilVisible(find.text('PRIVACY'),200,scrollable:find.byType(Scrollable).first);

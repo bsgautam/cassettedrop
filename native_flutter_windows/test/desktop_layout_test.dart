@@ -40,7 +40,7 @@ void main(){
       expect(tester.takeException(),isNull);
       await tester.tap(find.text('Credits'));await tester.pumpAndSettle();
       expect(find.text('Credits & About').hitTestable(),findsOneWidget);
-      expect(find.text('Version 0.1.8 • Native Windows'),findsOneWidget);
+      expect(find.text('Version 0.1.9 • Native Windows'),findsOneWidget);
       await tester.scrollUntilVisible(find.text('PRIVACY'),250,scrollable:find.byType(Scrollable).first);
       expect(find.text('PRIVACY').hitTestable(),findsOneWidget);
       expect(find.textContaining('Windows checks official HTTPS release metadata'),findsOneWidget);
