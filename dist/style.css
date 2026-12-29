@@ -12,3 +12,6 @@
 
 /* Keep the desktop headline and decorative cassette in separate columns. */
 @media(min-width:761px){.hero h1{max-width:52%;font-size:clamp(52px,6vw,84px);letter-spacing:-4px}.hero p{max-width:min(490px,48%)}.hero-orb{width:43%;right:0;z-index:0}}
+
+/* Exact native cassette icon; trim only transparent square padding visually. */
+.logomark{overflow:hidden}.logomark img{position:absolute;display:block;width:114%;height:auto;max-width:none;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
