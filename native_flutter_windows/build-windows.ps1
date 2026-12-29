@@ -225,7 +225,17 @@ try {
   RunFlutter pub get
   RunFlutter analyze --no-fatal-infos --no-fatal-warnings
   if(Test-Path 'test'){RunFlutter test}
-  RunFlutter build windows --release
+  # Real native libWebRTC regression gate, alternate entrypoint only. Never package it.
+  $probeScript=Join-Path $SourceRoot 'run-quick-pair-probe.ps1'
+  $probeResult=Join-Path $env:RUNNER_TEMP 'native-probe.json'
+  if(!(Test-Path $probeScript)){throw 'Native WebRTC probe source missing'}
+  & $probeScript -ProjectDirectory $ProjectDirectory -OutputPath $probeResult
+  if(!(Test-Path $probeResult)){throw 'Native WebRTC probe result missing'}
+  $appSo=Join-Path $ProjectDirectory 'build\windows\x64\runner\Release\data\app.so'
+  if(!(Test-Path $appSo)){throw 'Native probe compiled app missing'}
+  $probeHash=(Get-FileHash $appSo -Algorithm SHA256).Hash
+  RunFlutter build windows --release --target lib/main.dart
+  if((Get-FileHash $appSo -Algorithm SHA256).Hash -eq $probeHash){throw 'Production Flutter app still contains diagnostic entrypoint'}
 }finally{Pop-Location}
 $release=Join-Path $ProjectDirectory 'build\windows\x64\runner\Release'
 $exe=Join-Path $release 'CassetteDrop.exe'

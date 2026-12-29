@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:path_provider/path_provider.dart';
 const origin='https://cassettedrop.vercel.app';
+// File transfer only: never ask the native engine to create audio/video media sections.
+const dataChannelOnlySdpConstraints=<String,dynamic>{'mandatory':<String,dynamic>{'OfferToReceiveAudio':false,'OfferToReceiveVideo':false},'optional':<dynamic>[]};
 const chunkSize=65536, windowSize=1048576, maximumFileSize=2147483648;
 final rng=Random.secure();
 String hex(List<int> v)=>v.map((i)=>i.toRadixString(16).padLeft(2,'0')).join();
@@ -219,7 +221,7 @@ class TransferController extends ChangeNotifier {
     await reset(message:'');final ep=_epoch;role='offer';sid=randomId();pairing=true;status='Creating invite…';_emit();
     try{final p=await _newPeer(ep);final init=RTCDataChannelInit()..ordered=true;
       _bind(await p.createDataChannel('cassettedrop',init),ep);
-      final d=await _gather(p,ep,await p.createOffer());if(!_live(ep,p))return;
+      final d=await _gather(p,ep,await p.createOffer(dataChannelOnlySdpConstraints));if(!_live(ep,p))return;
       output=PairCode('offer',sid!,d.sdp!);status='Waiting for answer';detail='Scan or share this private invite.';pairing=false;_emit();
     }catch(e){if(_live(ep))await reset(message:e.toString());}
   }
@@ -233,7 +235,7 @@ class TransferController extends ChangeNotifier {
     }
     await reset(message:'');final ep=_epoch;role='answer';sid=code.sid;pairing=true;status='Creating answer…';_emit();
     try{final p=await _newPeer(ep);await p.setRemoteDescription(RTCSessionDescription(code.sdp,'offer'));
-      final d=await _gather(p,ep,await p.createAnswer());if(!_live(ep,p))return;
+      final d=await _gather(p,ep,await p.createAnswer(dataChannelOnlySdpConstraints));if(!_live(ep,p))return;
       output=PairCode('answer',code.sid,d.sdp!);status=connected?'Connected':'Waiting for peer';detail='Send this answer back to the inviter.';pairing=false;_emit();await _calculateFingerprint(ep);
     }catch(e){if(_live(ep))await reset(message:e.toString());}
   }
@@ -252,7 +254,7 @@ class TransferController extends ChangeNotifier {
       final p=await _newPeer(ep,localOnly:true);final init=RTCDataChannelInit()..ordered=true;
       final dc=await p.createDataChannel('cassettedrop',init);if(!_live(ep,p)){await dc.close();return;}_bind(dc,ep);
       status='Gathering local Wi-Fi route…';_emit();
-      final offerDescription=await p.createOffer();if(!_live(ep,p))return;
+      final offerDescription=await p.createOffer(dataChannelOnlySdpConstraints);if(!_live(ep,p))return;
       final desc=await _gather(p,ep,offerDescription);if(!_live(ep,p))return;
       final offer=PairCode('offer',sid!,filterLanSdp(desc.sdp!,localIpv4));
       status='Starting private invitation…';_emit();
@@ -295,7 +297,7 @@ class TransferController extends ChangeNotifier {
         role='answer';sid=offer.sid;
         final p=await _newPeer(ep,localOnly:true);
         await p.setRemoteDescription(RTCSessionDescription(offer.sdp,'offer'));
-        final desc=await _gather(p,ep,await p.createAnswer());if(!_live(ep,p))throw StateError('Quick pairing canceled.');
+        final desc=await _gather(p,ep,await p.createAnswer(dataChannelOnlySdpConstraints));if(!_live(ep,p))throw StateError('Quick pairing canceled.');
         final answer=PairCode('answer',offer.sid,filterLanSdp(desc.sdp!,localIpv4));
         return jsonEncode(answer.toJson());
       },localIpv4:localIpv4,confirmed:true);
