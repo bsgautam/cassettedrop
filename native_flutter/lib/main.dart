@@ -169,7 +169,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
     await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Third-party notices'),content:ConstrainedBox(constraints:const BoxConstraints(maxWidth:560,maxHeight:460),child:SingleChildScrollView(child:SelectableText(notices))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
   }
   Future<void> _showMitLicense() async {
-    await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('CassetteDrop MIT license'),content:const ConstrainedBox(constraints:BoxConstraints(maxWidth:560,maxHeight:460),child:SingleChildScrollView(child:SelectableText(r'''MIT License
+    await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('CassetteDrop MIT license'),content:ConstrainedBox(constraints:const BoxConstraints(maxWidth:560,maxHeight:460),child:const SingleChildScrollView(child:SelectableText(r'''MIT License
 
 Copyright (c) 2026 Bhopendra Singh Gautam
 

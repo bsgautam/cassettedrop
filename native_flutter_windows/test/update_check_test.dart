@@ -164,7 +164,7 @@ void main() {
     await expectLater(storeVerifiedWindowsUpdateBytes(r, Stream.value([1, 2, 3]), cancellation: before), updateError);
     final during = UpdateCancellation();
     await expectLater(storeVerifiedWindowsUpdateBytes(r, Stream.fromIterable([[1], [2, 3]]),
-      cancellation: during, onProgress: (_, _) => during.cancel()), updateError);
+      cancellation: during, onProgress: (received, total) => during.cancel()), updateError);
     during.cancel();
   });
 }
