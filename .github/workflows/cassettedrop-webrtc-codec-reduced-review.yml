@@ -63,6 +63,8 @@ jobs:
           Pin-Repo 'C:\cdw\_source\depot_tools' 'https://chromium.googlesource.com/chromium/tools/depot_tools.git' 'e3c9f56cb18a39d0986507614bcd38d33d5aaeba'
           if($env:GITHUB_REF_NAME -ne 'store-webrtc-codec-review-preview'){throw 'Use exact separately authorized reduced review branch'}
           $mode='reduced'
+          python -m unittest discover -s tools/webrtc_review -p test_prove_reduced_codec_gate.py
+          if($LASTEXITCODE){throw 'Enhanced proof unit fixtures failed'}
           python tools/webrtc_review/prepare_windows_build.py 'C:\cdw-build' $mode
           if($LASTEXITCODE){throw 'Review patch failed'}
           git -C 'C:\cdw-build' diff -- scripts/build.py | Set-Content review-output/build-review.patch
@@ -181,7 +183,7 @@ jobs:
           New-Item -ItemType Directory -Path $dest|Out-Null
           # Exact report files only; diagnostics can be incomplete on failure.
           # No source tree, ZIP, DLL, import library, private credential or binary.
-          $allow=@('source-revisions.json','gn-toolchain.json','DEPS.txt','args.gn','gclient-revinfo.txt','gn-dependency-graph.json','gn-transitive-deps.txt','codec-gate.json','LICENSE.md','WRAPPER-LICENSE.txt','WRAPPER-NOTICE.txt','target-report-complete.json','abi-exports.txt','abi-imports.txt','upstream-abi-exports.txt','abi-comparison.json','binary-checksums.txt','NOT-A-RELEASE.txt')
+          $allow=@('source-revisions.json','gn-toolchain.json','DEPS.txt','args.gn','gclient-revinfo.txt','gn-dependency-graph.json','gn-transitive-deps.txt','codec-gate.json','enhanced-codec-proof.json','gn-closure-evidence.json','LICENSE.md','WRAPPER-LICENSE.txt','WRAPPER-NOTICE.txt','target-report-complete.json','abi-exports.txt','abi-imports.txt','upstream-abi-exports.txt','abi-comparison.json','binary-checksums.txt','NOT-A-RELEASE.txt')
           $inventory=@()
           if(Test-Path -LiteralPath $source){
             if((Get-Item -LiteralPath $source).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Refuse reparse report directory'}

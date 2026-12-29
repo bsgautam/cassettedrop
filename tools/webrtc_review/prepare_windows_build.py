@@ -22,6 +22,8 @@ def main():
     root=Path(sys.argv[1]).resolve()
     mode=sys.argv[2] if len(sys.argv)==3 else 'reduced'
     if mode != 'reduced': raise SystemExit('This separately authorized source review branch is reduced-only')
+    proof_helper=Path(__file__).resolve().with_name('prove_reduced_codec_gate.py')
+    if not proof_helper.is_file(): raise SystemExit('Missing exact reduced proof helper')
     checked_head(root,BUILD)
     checked_head(root/"libwebrtc",WRAPPER)
     original=root/"scripts/build.py"
@@ -127,7 +129,7 @@ def main():
         review_json.dump({'depotToolsRevision':expected['depot_tools'],'wrapperSha256':wrapper_sha,
                           'gnVersion':version.strip(),'gnBinaryHashes':gn_hashes,
                           'pythonBootstrappedInsidePinnedCheckout':True},f,indent=2)
-    run(gn_command+['gen', out, '--fail-on-unused-args', '--args=' + gn_args_str(gn_args)], cwd=ctx.src_dir)
+    run(gn_command+['gen', out, '--add-export-compile-commands=//libwebrtc:libwebrtc', '--fail-on-unused-args', '--args=' + gn_args_str(gn_args)], cwd=ctx.src_dir)
     with open(os.path.join(report,'source-revisions.json'),'w',encoding='utf-8') as f:
         review_json.dump(actual,f,indent=2)
     shutil.copy2(os.path.join(ctx.src_dir,'DEPS'),os.path.join(report,'DEPS.txt'))
@@ -185,11 +187,17 @@ def main():
     if '__REVIEW_MODE__' == 'original':
         print('ORIGINAL_NOTICE_ONLY: exact target report created; intentionally no compile',flush=True)
         raise SystemExit(77)
-    if evidence:
-        raise RuntimeError('Codec dependency gate blocked compile; review codec-gate.json (including possible nominal targets)')
+    # The old root-only name gate is preserved as preliminary evidence.
+    # Compilation can proceed only when the stronger exact-source, full
+    # transitive graph and actual compiler-flag proof passes independently.
+    run([embedded_python,__REVIEW_PROOF_HELPER__,'--source',ctx.src_dir,'--out',out,'--report',report,'--gnpy',gnpy],cwd=ctx.src_dir)
+    with open(os.path.join(report,'codec-gate.json'),'r',encoding='utf-8') as f:
+        enhanced=review_json.load(f)
+    if enhanced.get('target')!=target or enhanced.get('passed') is not True or enhanced.get('evidence')!=[] or enhanced.get('enhancedProof')!='enhanced-codec-proof.json':
+        raise RuntimeError('Enhanced codec evidence gate blocked compile')
     # No tests/tool/media targets compiled; only exact package shared library.
     ninja(ctx, out, ['libwebrtc'])"""
-    section=replace_once(section,old,new.replace('__REVIEW_MODE__',mode))
+    section=replace_once(section,old,new.replace('__REVIEW_MODE__',mode).replace('__REVIEW_PROOF_HELPER__',repr(str(proof_helper))))
     patched=content[:start]+section+content[end:]
     ast.parse(patched)
     original.write_text(patched,encoding="utf-8",newline="\n")
