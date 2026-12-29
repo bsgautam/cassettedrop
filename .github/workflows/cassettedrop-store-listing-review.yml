@@ -1,0 +1,73 @@
+name: Microsoft Store listing visual assets only
+on:
+  push:
+    branches: [store-listing-review]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned official Flutter SDK
+        run: |
+          $ErrorActionPreference='Stop'
+          $archive=Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          curl.exe --fail --location --retry 2 --output $archive 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.4-stable.zip'
+          if($LASTEXITCODE -ne 0){throw 'SDK download failed'}
+          if((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant() -ne 'e0a7cffff696d6ecb906d4d67b1366a2b35889927f833c47aa994266693bece2'){throw 'SDK digest mismatch'}
+          $parent=Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+          Expand-Archive $archive -DestinationPath $parent
+          $sdk=Join-Path $parent 'flutter'
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $sdk 'bin')
+          Add-Content -Path $env:GITHUB_ENV -Value "CASSETTE_REVIEW_SDK=$sdk"
+          & (Join-Path $sdk 'bin/flutter.bat') config --no-analytics
+          if($LASTEXITCODE -ne 0){throw 'Flutter config failed'}
+      - name: Render actual accepted app widgets at Store desktop dimensions
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=Join-Path $env:GITHUB_WORKSPACE 'native_flutter_windows'
+          $project=Join-Path $env:RUNNER_TEMP 'store-review-fixture'
+          if(Test-Path $project){throw 'Unexpected existing fixture directory'}
+          flutter create --platforms=windows --org=com.cassettedrop --project-name=store_review --no-pub $project
+          if($LASTEXITCODE -ne 0){throw 'Fixture creation failed'}
+          foreach($dir in @('lib','test','assets')){
+            $target=Join-Path $project $dir
+            if(Test-Path $target){Remove-Item -Recurse -Force -LiteralPath $target}
+            Copy-Item -Recurse -LiteralPath (Join-Path $source $dir) -Destination $target
+          }
+          foreach($name in @('pubspec.yaml','pubspec.lock')){
+            $path=Join-Path $source $name
+            if(Test-Path $path){Copy-Item -Force -LiteralPath $path -Destination (Join-Path $project $name)}
+          }
+          Push-Location $project
+          try {
+            flutter pub get
+            if($LASTEXITCODE -ne 0){throw 'pub get failed'}
+            $env:CASSETTE_THEME_TEXT_FONT=Join-Path $env:WINDIR 'Fonts/segoeui.ttf'
+            $fontRoot=Join-Path $env:CASSETTE_REVIEW_SDK 'bin/cache/artifacts'
+            $material=Get-ChildItem -LiteralPath $fontRoot -Recurse -File -Filter 'MaterialIcons-Regular.otf'|Select-Object -First 1
+            if($null -eq $material){throw 'Material Icons unavailable'}
+            $env:CASSETTE_THEME_ICON_FONT=$material.FullName
+            flutter test --dart-define=CASSETTE_STORE_REVIEW=true --update-goldens test/store_review_test.dart
+            if($LASTEXITCODE -ne 0){throw 'Actual widget review failed'}
+          }finally{Pop-Location}
+      - name: Verify screens, derive exact brand tile and record checksums
+        run: |
+          python -m pip install --disable-pip-version-check Pillow==11.3.0
+          if($LASTEXITCODE -ne 0){throw 'Image validation dependency unavailable'}
+          python .github/scripts/verify-store-listing.py
+          if($LASTEXITCODE -ne 0){throw 'Store image validation failed'}
+      - name: Upload listing asset preparation only
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: CassetteDrop-Store-listing-assets
+          path: ${{ runner.temp }}/store-listing-assets/
+          if-no-files-found: error
+          retention-days: 2
