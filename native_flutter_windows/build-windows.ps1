@@ -66,8 +66,39 @@ $main=Join-Path $ProjectDirectory 'windows\runner\main.cpp'
 if(Test-Path $main){
   $s=Get-Content $main -Raw
   $s=$s.Replace('L"mobile"','L"CassetteDrop"')
+  # The approved desktop reference is a 1170 x 764 outer window at 100% DPI.
+  # Clamp at small work areas/high display scaling to keep every control reachable.
+  if($s -notmatch 'Win32Window::Point origin\(10, 10\);\s*Win32Window::Size size\(1280, 720\);'){throw 'Unexpected Flutter runner geometry template'}
+  $geometry=@'
+  const POINT target_point = {0, 0};
+  HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO monitor_info{};
+  monitor_info.cbSize = sizeof(monitor_info);
+  if (!GetMonitorInfo(monitor, &monitor_info)) {
+    monitor_info.rcWork = {0, 0, 1170, 764};
+  }
+  const UINT monitor_dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  const double dpi_scale = (monitor_dpi ? monitor_dpi : 96) / 96.0;
+  const RECT work = monitor_info.rcWork;
+  const unsigned int work_width = static_cast<unsigned int>((work.right - work.left) / dpi_scale);
+  const unsigned int work_height = static_cast<unsigned int>((work.bottom - work.top) / dpi_scale);
+  const unsigned int width = work_width < 1170 ? work_width : 1170;
+  const unsigned int height = work_height < 764 ? work_height : 764;
+  const unsigned int x = static_cast<unsigned int>(work.left / dpi_scale + (work_width - width) / 2);
+  const unsigned int y = static_cast<unsigned int>(work.top / dpi_scale + (work_height - height) / 2);
+  Win32Window::Point origin(x, y);
+  Win32Window::Size size(width, height);
+'@
+  $s=[regex]::Replace($s,'Win32Window::Point origin\(10, 10\);\s*Win32Window::Size size\(1280, 720\);',$geometry)
+  $s=$s.Replace('#include <flutter/dart_project.h>','#include <flutter/dart_project.h>' + [Environment]::NewLine + '#include <flutter_windows.h>')
   [IO.File]::WriteAllText($main,$s,[Text.UTF8Encoding]::new($false))
 }
+# Fixed window frame: keep close/minimize and moving the window, remove resize/maximize.
+$win32=Join-Path $ProjectDirectory 'windows\runner\win32_window.cpp'
+$frame=Get-Content -LiteralPath $win32 -Raw
+if($frame -notmatch 'title\.c_str\(\), WS_OVERLAPPEDWINDOW,'){throw 'Unexpected Flutter window style template'}
+$frame=$frame.Replace('title.c_str(), WS_OVERLAPPEDWINDOW,','title.c_str(), WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX),')
+[IO.File]::WriteAllText($win32,$frame,[Text.UTF8Encoding]::new($false))
 if($IconPath){
   Copy-Item -LiteralPath $IconPath -Destination (Join-Path $ProjectDirectory 'windows\runner\resources\app_icon.ico') -Force
 }
@@ -121,7 +152,7 @@ $setupReadme=Join-Path $OutputDirectory 'README-Windows.txt'
 CassetteDrop native Flutter Windows x64 preview
 ==============================================
 Extract the ZIP, close any earlier CassetteDrop app, and run
-CassetteDrop-Native-Setup.exe. The installer is unsigned, with no
+CassetteDrop-Native-Setup.exe. The optional desktop shortcut is selected by default. The installer is unsigned, with no
 paid signing certificate. Windows SmartScreen may flag unsigned apps.
 This native app opens its own Flutter desktop window, not a browser.
 No relay server or cloud file storage is included. Keep both apps open.
@@ -152,6 +183,39 @@ if($InstallerSmoke){
  if(!(Test-Path $installedExe)){throw 'Native exe not installed'}
  CheckPE $installedExe 0x8664
  if((Get-FileHash $installedExe).Hash -ne (Get-FileHash $exe).Hash){throw 'Installed app binary differs from compiled one'}
+ # Observe real runner window dimensions/styles if this CI session exposes a desktop.
+ $appProc=Start-Process -FilePath $installedExe -PassThru
+ try {
+   $handle=[IntPtr]::Zero
+   for($i=0;$i -lt 30;$i++){
+     Start-Sleep -Milliseconds 500
+     $appProc.Refresh()
+     if($appProc.HasExited){break}
+     $handle=$appProc.MainWindowHandle
+     if($handle -ne [IntPtr]::Zero){break}
+   }
+   if($handle -ne [IntPtr]::Zero){
+     Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CassetteWindowCheck {
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetStyle(IntPtr hwnd,int nIndex);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+}
+'@
+     $rect=[CassetteWindowCheck+Rect]::new()
+     if(![CassetteWindowCheck]::GetWindowRect($handle,[ref]$rect)){throw 'Window geometry query failed'}
+     $style=[CassetteWindowCheck]::GetStyle($handle,-16).ToInt64()
+     if(($style -band 0x00040000) -ne 0 -or ($style -band 0x00010000) -ne 0){throw 'Fixed-size window still has resize/maximize style'}
+     $dpi=[CassetteWindowCheck]::GetDpiForWindow($handle)
+     if($dpi -eq 0){$dpi=96}
+     $width=$rect.Right-$rect.Left;$height=$rect.Bottom-$rect.Top
+     if($width -gt [math]::Ceiling(1170*$dpi/96)+2 -or $height -gt [math]::Ceiling(764*$dpi/96)+2){throw 'Native window exceeds approved logical bounds'}
+     Write-Host "Actual native window: ${width}x${height} physical pixels at ${dpi} DPI, fixed resize/maximize styles confirmed"
+   }else{Write-Host 'Hosted runner did not expose a native desktop window; physical geometry remains unverified.'}
+ }finally{if(!$appProc.HasExited){$appProc.CloseMainWindow()|Out-Null;if(!$appProc.WaitForExit(5000)){$appProc.Kill();$appProc.WaitForExit()}}}
  $uninstall=Join-Path $installed 'Uninstall.exe'
  $p=Start-Process -FilePath $uninstall -ArgumentList '/S' -Wait -PassThru
  if($p.ExitCode -ne 0 -or (Test-Path $installedExe)){throw 'Uninstall smoke failed'}

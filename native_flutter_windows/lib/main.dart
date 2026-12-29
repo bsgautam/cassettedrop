@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'pair_qr.dart';
+import 'lan_pairing.dart';
 import 'transfer.dart';
 
 const teal=Color(0xff9cefe4),dark=Color(0xff0a1524),surface=Color(0xff122539),border=Color(0xff29475e);
@@ -28,6 +29,7 @@ class _HomeState extends State<Home>{
   @override void dispose(){controller.removeListener(_changed);controller.dispose();input.dispose();device.dispose();super.dispose();}
   Future<void> _run(Future<void> Function() work)async{try{await work();}catch(e){controller.error(e);if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}}
   Future<void> _import(String raw)async{
+    if(raw.trim().startsWith('CDLAN1.')){await _importQuick(raw.trim());return;}
     try{
       final code=PairCode.parse(raw);
       if(!mounted)return;
@@ -47,6 +49,67 @@ class _HomeState extends State<Home>{
       final path=file.path;
       if(path==null||path.isEmpty)throw StateError('Selected file is not available as a local path.');
       await controller.offerFile(File(path));
+    });
+  }
+  Future<String?> _selectLanAddress(List<String> ips,{required String title,required String message,required String action})async{
+    if(!mounted)return null;
+    return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(title),
+      content:ConstrainedBox(constraints:const BoxConstraints(maxWidth:460),child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Text(message),const SizedBox(height:14),
+        for(final ip in ips)Padding(padding:const EdgeInsets.only(bottom:8),child:FilledButton(onPressed:()=>Navigator.pop(ctx,ip),child:Text('$action • $ip'))),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel'))],
+    ));
+  }
+  Future<void> _createQuick()async{
+    await _run(()async{
+      final ips=await availableLanIpv4();
+      if(ips.isEmpty)throw StateError('No private LAN IPv4 found. Join the same Wi-Fi or use manual pairing.');
+      final ip=await _selectLanAddress(ips,title:'Create quick pair',message:'Choose the Windows Wi-Fi/LAN address shared with your Android phone. No remote relay is used. The invitation expires automatically.',action:'Create');
+      if(ip==null||!mounted)return;
+      await controller.createQuickInvite(ip);
+      if(mounted&&controller.quickToken!=null)await _showQuickQR();
+    });
+  }
+  Future<void> _importQuick(String raw)async{
+    await _run(()async{
+      if(!Platform.isAndroid)throw StateError('Scan this Windows quick-pair invitation on Android. Use manual pairing for other devices.');
+      final invite=LanPairingClient.inspect(raw);
+      final ips=(await availableLanIpv4()).where((ip)=>sameLanSubnet(ip,invite.host)).toList();
+      if(ips.isEmpty)throw StateError('Phone is not on the Windows private /24 Wi-Fi network. Connect to the same Wi-Fi or use manual pairing.');
+      final ip=await _selectLanAddress(ips,title:'Review Windows quick pair',message:'Connect to Windows at ${invite.host} on your local network? No connection is made until you confirm. Compare the fingerprint after pairing. Auto-save remains off.',action:'Connect');
+      if(ip==null||!mounted)return;
+      await controller.joinQuickInvite(raw,ip,confirmed:true);
+    });
+  }
+  Future<void> _showQuickQR()async{
+    final token=controller.quickToken;
+    final expires=controller.quickExpiresAt;
+    if(token==null||expires==null)return;
+    final matrix=PairQrMatrix(token);
+    await showDialog<void>(context:context,builder:(ctx){
+      final size=MediaQuery.sizeOf(ctx);
+      final side=math.max(0.0,math.min(440.0,math.min(size.width-52,size.height-220)));
+      return Dialog(insetPadding:const EdgeInsets.all(12),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:500),child:SingleChildScrollView(child:Padding(padding:const EdgeInsets.all(16),child:AnimatedBuilder(animation:controller,builder:(context,_){
+        final active=controller.quickToken==token&&DateTime.now().isBefore(expires);
+        return Column(mainAxisSize:MainAxisSize.min,children:[
+          Text('Quick pair • Windows → Android',style:Theme.of(ctx).textTheme.titleLarge),
+          const SizedBox(height:6),
+          Text(active?'Scan this small QR in CassetteDrop on Android. Confirm when prompted.':'This invitation has been used, canceled or expired. Create a new one.',textAlign:TextAlign.center),
+          const SizedBox(height:12),
+          if(active&&side>matrix.paddedCount*2)...[
+            SizedBox(width:side,height:side,child:PairQrView(matrix:matrix)),
+            const SizedBox(height:8),Text('Expires at ${TimeOfDay.fromDateTime(expires.toLocal()).format(ctx)}',style:const TextStyle(color:teal)),
+            const Text('Same Wi-Fi only. Compare fingerprints after pairing.',textAlign:TextAlign.center),
+          ],
+          const SizedBox(height:12),
+          Wrap(spacing:12,children:[
+            if(active)OutlinedButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:token));if(ctx.mounted)Navigator.pop(ctx);if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Private quick-pair code copied')));},icon:const Icon(Icons.copy),label:const Text('Copy code')),
+            FilledButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close')),
+          ]),
+        ]);
+      })))));
     });
   }
   Future<void> _showQR(PairCode code)async{
@@ -88,10 +151,10 @@ class _HomeState extends State<Home>{
     return LayoutBuilder(builder:(context,box){
       final desktop=(widget.desktopPreview??Platform.isWindows)&&box.maxWidth>=800;
       final tabs=const [NavigationDestination(icon:Icon(Icons.swap_horiz),label:'Share'),NavigationDestination(icon:Icon(Icons.history),label:'History'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Settings')];
-      if(!desktop)return Scaffold(appBar:AppBar(backgroundColor:dark,title:const Row(children:[Icon(Icons.album_outlined,color:teal),SizedBox(width:8),Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_settings()])),bottomNavigationBar:NavigationBar(backgroundColor:const Color(0xff101e2f),selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:tabs));
+      if(!desktop)return Scaffold(appBar:AppBar(backgroundColor:dark,title:Row(children:[Image.asset('assets/cassette-logo.png',width:28,height:28),const SizedBox(width:8),const Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_settings()])),bottomNavigationBar:NavigationBar(backgroundColor:const Color(0xff101e2f),selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:tabs));
       return Scaffold(body:SafeArea(child:Column(children:[
         Padding(padding:const EdgeInsets.symmetric(horizontal:24,vertical:14),child:Row(children:[
-          const Icon(Icons.album_outlined,color:teal,size:26),const SizedBox(width:8),const Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800,fontSize:20)),
+          Image.asset('assets/cassette-logo.png',width:30,height:30),const SizedBox(width:8),const Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800,fontSize:20)),
           Expanded(child:Center(child:SegmentedButton<int>(segments:[for(var i=0;i<tabs.length;i++)ButtonSegment<int>(value:i,label:Text(tabs[i].label),icon:tabs[i].icon)],selected:{tab},onSelectionChanged:(values)=>setState(()=>tab=values.first),showSelectedIcon:false))),
           statusChip(),
         ])),const Divider(height:1,color:border),
@@ -114,15 +177,17 @@ class _HomeState extends State<Home>{
         const Text('PAIR A DEVICE',style:TextStyle(color:teal,fontSize:12,fontWeight:FontWeight.bold,letterSpacing:1.1)),
         const SizedBox(height:8),Text(controller.peer.isEmpty?'No paired device':controller.peer,style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
         const SizedBox(height:12),Wrap(spacing:8,runSpacing:8,children:[
-          FilledButton.tonalIcon(onPressed:controller.pairing||t!=null||pending!=null?null:()=>_run(controller.createInvite),icon:const Icon(Icons.add_link),label:const Text('Create invite')),
+          if(Platform.isWindows)FilledButton.icon(onPressed:controller.pairing||t!=null||pending!=null?null:_createQuick,icon:const Icon(Icons.qr_code),label:const Text('Quick pair')),
+          FilledButton.tonalIcon(onPressed:controller.pairing||t!=null||pending!=null?null:()=>_run(controller.createInvite),icon:const Icon(Icons.add_link),label:const Text('Manual invite')),
           if(Platform.isAndroid||Platform.isIOS)OutlinedButton.icon(onPressed:controller.pairing||t!=null||pending!=null?null:_scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan QR')),
         ]),
+        if(controller.quickToken!=null)...[const SizedBox(height:10),FilledButton.tonalIcon(onPressed:_showQuickQR,icon:const Icon(Icons.qr_code),label:const Text('Show quick-pair QR'))],
         if(output!=null)...[const SizedBox(height:12),Text(output.type=='offer'?'Invite ready • scan on another device':'Answer ready • scan on inviting device',style:const TextStyle(color:teal)),Wrap(spacing:8,children:[
           FilledButton.tonalIcon(onPressed:()=>_showQR(output),icon:const Icon(Icons.qr_code),label:const Text('Show QR')),
           TextButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:output.link));if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Private link copied')));},icon:const Icon(Icons.copy),label:const Text('Copy link')),
         ])],
         if(Platform.isWindows)const Padding(padding:EdgeInsets.only(top:10),child:Text('Show QR for your phone. Paste the answer link here; desktop camera scanning is not supported.',style:TextStyle(color:Colors.white60,fontSize:12))),
-        const SizedBox(height:14),TextField(controller:input,maxLines:3,decoration:const InputDecoration(hintText:'Paste offer or answer link',labelText:'Manual pairing link')),
+        const SizedBox(height:14),TextField(controller:input,maxLines:3,decoration:const InputDecoration(hintText:'Paste invite, answer or quick code',labelText:'Manual pairing link')),
         const SizedBox(height:8),Wrap(spacing:8,children:[
           OutlinedButton.icon(onPressed:controller.pairing?null:()async{final c=await Clipboard.getData(Clipboard.kTextPlain);if(mounted&&c?.text!=null)input.text=c!.text!;},icon:const Icon(Icons.paste),label:const Text('Paste')),
           FilledButton(onPressed:controller.pairing||t!=null||pending!=null?null:()=>_import(input.text),child:const Text('Review link')),
@@ -178,7 +243,7 @@ class _ScanPageState extends State<ScanPage>{
     final decoded=barcode.rawDecodedBytes;
     final bytes=decoded is DecodedBarcodeBytes?decoded.bytes:decoded is DecodedVisionBarcodeBytes?decoded.bytes:null;
     if(bytes!=null){try{candidates.add(utf8.decode(bytes));}catch(_){}}
-    for(final candidate in candidates){try{PairCode.parse(candidate);return candidate;}catch(_){}}
+    for(final candidate in candidates){try{final raw=candidate.trim();if(raw.startsWith('CDLAN1.')){LanPairingClient.inspect(raw);}else{PairCode.parse(raw);}return raw;}catch(_){}}
     return null;
   }
   void _found(BarcodeCapture capture){

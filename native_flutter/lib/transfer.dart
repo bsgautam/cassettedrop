@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'lan_pairing.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -41,6 +42,50 @@ class PairCode{
     return PairCode(j['type'],j['sid'],j['sdp']['sdp']);
   }
 }
+/// Only RFC1918 IPv4, canonical dotted decimal. Quick pair does not use public
+/// addresses, APIPA, IPv6, hostnames, STUN or TURN.
+List<int>? lanIpv4Octets(String ip){
+  final parts=ip.split('.');
+  if(parts.length!=4)return null;
+  final n=<int>[];
+  for(final part in parts){final v=int.tryParse(part);if(v==null||v<0||v>255||v.toString()!=part)return null;n.add(v);}
+  if(n[0]==10||(n[0]==172&&n[1]>=16&&n[1]<=31)||(n[0]==192&&n[1]==168))return n;
+  return null;
+}
+bool sameLanSubnet(String a,String b){
+  final x=lanIpv4Octets(a),y=lanIpv4Octets(b);
+  return x!=null&&y!=null&&x.take(3).join('.')==y.take(3).join('.')&&a!=b;
+}
+Future<List<String>> availableLanIpv4()async{
+  final result=<String>{};
+  for(final nic in await NetworkInterface.list(type:InternetAddressType.IPv4,includeLoopback:false,includeLinkLocal:false)){
+    for(final addr in nic.addresses){if(lanIpv4Octets(addr.address)!=null)result.add(addr.address);}
+  }
+  return result.toList()..sort();
+}
+/// Trim only ICE candidate entries. Preserve all other SDP lines and the
+/// session fingerprint. No non-host/mDNS/public/other-interface candidates.
+String filterLanSdp(String sdp,String localIpv4){
+  if(lanIpv4Octets(localIpv4)==null)throw StateError('Select a private LAN IPv4 address.');
+  final lines=sdp.split('\n');final kept=<String>[];
+  var valid=0;
+  for(final line in lines){
+    final clean=line.trimRight();
+    if(clean.startsWith('c=')){
+      final fields=clean.split(RegExp(r'\s+'));
+      if(fields.length!=3||fields[0]!='c=IN'||fields[1]!='IP4'||(fields[2]!='0.0.0.0'&&fields[2]!=localIpv4))throw StateError('Default ICE route differs from the selected private IPv4. Choose another LAN address or use manual pairing.');
+    }
+    if(clean.startsWith('a=candidate:')){
+      final fields=clean.split(RegExp(r'\s+'));
+      if(fields.length<8||fields[4]!=localIpv4||fields[6]!='typ'||fields[7]!='host')continue;
+      valid++;
+    }
+    kept.add(line);
+  }
+  if(valid==0)throw StateError('No host candidate for the selected LAN address. Use manual pairing instead.');
+  return kept.join('\n');
+}
+PairCode jsonPairCode(String json)=>PairCode.parse(base64Url.encode(utf8.encode(json)).replaceAll('=',''));
 class IncomingOffer{final String id,name;final int size;const IncomingOffer(this.id,this.name,this.size);}
 class ActiveTransfer{
   final String direction,id,name;final int size;final File? source;
@@ -60,6 +105,8 @@ class HistoryEntry{
 class TransferController extends ChangeNotifier {
   static const nativeFiles=MethodChannel('in.cassettedrop/native_files');
   RTCPeerConnection? _pc; RTCDataChannel? _dc;
+  LanPairingHost? _lanHost;
+  String? quickToken; DateTime? quickExpiresAt;
   Future<void> _messages=Future.value(),_historyWrite=Future.value();
   int _epoch=0;bool _disposed=false,_helloSent=false;
   bool pairing=false,connected=false,fingerprintConfirmed=false,trustedAutoSave=false,exportToDownloads=true,notifications=false;
@@ -102,15 +149,15 @@ class TransferController extends ChangeNotifier {
     history.insert(0,HistoryEntry(t.name,t.direction,peer.isEmpty?'Peer':peer,st,location,t.size,DateTime.now().millisecondsSinceEpoch,privatePath:privatePath));if(history.length>30)history.removeRange(30,history.length);_persist();}
   Future<void> reset({String message='Disconnected'})async{
     if(transfer?.finalizing==true){connected=false;trustedAutoSave=false;fingerprintConfirmed=false;status='Saving verified file';detail='Connection ended; saving verified file locally.';_emit();return;}
-    _epoch++;pairing=false;connected=false;fingerprintConfirmed=false;trustedAutoSave=false;fingerprint='';_helloSent=false;
+    _epoch++;final host=_lanHost;_lanHost=null;quickToken=null;quickExpiresAt=null;pairing=false;connected=false;fingerprintConfirmed=false;trustedAutoSave=false;fingerprint='';_helloSent=false;
     final dc=_dc,p=_pc;_dc=null;_pc=null;role=null;sid=null;output=null;pending=null;
     final t=transfer;transfer=null;if(t!=null){t.canceled=true;_record(t,'Interrupted');}
     peer='';status='Not connected';detail=message;_emit();
-    try{await dc?.close();}catch(_){}try{await p?.close();}catch(_){}try{await p?.dispose();}catch(_){}
+    try{await host?.close();}catch(_){}try{await dc?.close();}catch(_){}try{await p?.close();}catch(_){}try{await p?.dispose();}catch(_){}
     if(t!=null)await _cleanup(t);_messages=Future.value();
   }
-  Future<RTCPeerConnection> _newPeer(int ep)async{
-    final p=await createPeerConnection({'iceServers':[{'urls':'stun:stun.l.google.com:19302'}]},{});
+  Future<RTCPeerConnection> _newPeer(int ep,{bool localOnly=false})async{
+    final p=await createPeerConnection({'iceServers':localOnly?[]:[{'urls':'stun:stun.l.google.com:19302'}]},{});
     if(!_live(ep)){await p.close();await p.dispose();throw StateError('Pairing canceled');}
     _pc=p;p.onDataChannel=(ch){if(_live(ep,p))_bind(ch,ep);};
     p.onConnectionState=(s){if(!_live(ep,p))return;
@@ -150,6 +197,55 @@ class TransferController extends ChangeNotifier {
     try{final p=await _newPeer(ep);await p.setRemoteDescription(RTCSessionDescription(code.sdp,'offer'));
       final d=await _gather(p,ep,await p.createAnswer());if(!_live(ep,p))return;
       output=PairCode('answer',code.sid,d.sdp!);status=connected?'Connected':'Waiting for peer';detail='Send this answer back to the inviter.';pairing=false;_emit();await _calculateFingerprint(ep);
+    }catch(e){if(_live(ep))await reset(message:e.toString());}
+  }
+  Future<void> createQuickInvite(String localIpv4)async{
+    if(!Platform.isWindows)throw UnsupportedError('Quick pairing is hosted by Windows in this preview.');
+    if(pairing||transfer!=null||pending!=null)throw StateError('Finish the current action first.');
+    if(!(await availableLanIpv4()).contains(localIpv4))throw StateError('This local LAN address is no longer available.');
+    await reset(message:'');final ep=_epoch;role='offer';sid=randomId();pairing=true;status='Preparing quick pair…';_emit();
+    try{
+      final p=await _newPeer(ep,localOnly:true);final init=RTCDataChannelInit()..ordered=true;
+      _bind(await p.createDataChannel('cassettedrop',init),ep);
+      final desc=await _gather(p,ep,await p.createOffer());if(!_live(ep,p))return;
+      final offer=PairCode('offer',sid!,filterLanSdp(desc.sdp!,localIpv4));
+      final host=await LanPairingHost.start(localIpv4:localIpv4,offer:jsonEncode(offer.toJson()),onAnswer:(raw)async{
+        if(!_live(ep,p)||connected)throw StateError('Quick pairing session ended.');
+        final answer=jsonPairCode(raw);if(answer.type!='answer'||answer.sid!=sid)throw StateError('Wrong quick pairing session.');
+        pairing=true;status='Connecting…';_emit();
+        await p.setRemoteDescription(RTCSessionDescription(answer.sdp,'answer'));if(!_live(ep,p))throw StateError('Pairing canceled.');
+        await _calculateFingerprint(ep);if(!_live(ep,p))throw StateError('Pairing canceled.');pairing=false;_emit();
+      },onError:(_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair failed. Try manual pairing.'));});
+      if(!_live(ep,p)){await host.close();return;}
+      _lanHost=host;quickToken=host.token;quickExpiresAt=host.expiresAt;
+      pairing=false;status='Waiting for phone';detail='Scan the private quick-pair QR on Android. It expires automatically.';_emit();
+      unawaited(host.done.then<void>((_){
+        if(!_live(ep,p)||!identical(_lanHost,host))return;
+        _lanHost=null;quickToken=null;quickExpiresAt=null;
+        if(!host.isClaimed&&!connected){unawaited(reset(message:'Quick-pair invite expired. Create a new invite.'));}else{_emit();}
+      }).catchError((_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair ended. Try manual pairing.'));}));
+    }catch(e){if(_live(ep))await reset(message:e.toString());}
+  }
+  Future<void> joinQuickInvite(String token,String localIpv4,{required bool confirmed})async{
+    if(!Platform.isAndroid)throw UnsupportedError('Quick-pair scanning is supported on Android in this preview.');
+    if(!confirmed)throw StateError('Review and confirm this private LAN invite first.');
+    if(pairing||transfer!=null||pending!=null)throw StateError('Finish the current action first.');
+    final invite=LanPairingClient.inspect(token);
+    if(!sameLanSubnet(localIpv4,invite.host)||!(await availableLanIpv4()).contains(localIpv4))throw StateError('Windows and phone must use the same private /24 Wi-Fi network.');
+    await reset(message:'');final ep=_epoch;pairing=true;status='Connecting to Windows…';_emit();
+    try{
+      await LanPairingClient.exchange(token,(raw)async{
+        if(!_live(ep))throw StateError('Quick pairing canceled.');
+        final offer=jsonPairCode(raw);if(offer.type!='offer')throw StateError('Invalid quick-pair offer.');
+        role='answer';sid=offer.sid;
+        final p=await _newPeer(ep,localOnly:true);
+        await p.setRemoteDescription(RTCSessionDescription(offer.sdp,'offer'));
+        final desc=await _gather(p,ep,await p.createAnswer());if(!_live(ep,p))throw StateError('Quick pairing canceled.');
+        final answer=PairCode('answer',offer.sid,filterLanSdp(desc.sdp!,localIpv4));
+        return jsonEncode(answer.toJson());
+      },localIpv4:localIpv4,confirmed:true);
+      if(!_live(ep))return;
+      pairing=false;status=connected?'Connected':'Connecting…';detail='Quick pair exchanged. Compare fingerprints on both devices.';_emit();await _calculateFingerprint(ep);
     }catch(e){if(_live(ep))await reset(message:e.toString());}
   }
   void _bind(RTCDataChannel ch,int ep){if(!_live(ep))return;_dc=ch;ch.bufferedAmountLowThreshold=windowSize~/2;
