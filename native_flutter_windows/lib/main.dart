@@ -254,7 +254,14 @@ class _HomeState extends State<Home>{
       if(controller.detail.isNotEmpty&&controller.detail!=quickNotice)panel(child:Row(children:[const Icon(Icons.info_outline,color:teal),const SizedBox(width:10),Expanded(child:Text(controller.detail))])),
       const Padding(padding:EdgeInsets.all(8),child:Text('Direct encrypted transfer • keep both apps open.',style:TextStyle(color:Colors.white54,fontSize:12))),
     ];
-    if(!desktop)return ListView(key:const PageStorageKey('share-compact-list'),padding:const EdgeInsets.fromLTRB(12,8,12,12),children:panels);
+    if(!desktop){
+      // At a small resized desktop viewport, real pairing/transfer actions
+      // come first instead of a decorative cassette panel above the fold.
+      final compactPanels=_windowsUi
+        ?(pending!=null||t!=null?[panels[2],panels[1],panels[0],...panels.skip(3)]:[panels[1],panels[0],...panels.skip(2)])
+        :panels;
+      return ListView(key:const PageStorageKey('share-compact-list'),padding:const EdgeInsets.fromLTRB(12,8,12,12),children:compactPanels);
+    }
     return Padding(padding:const EdgeInsets.fromLTRB(20,12,20,6),child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Expanded(flex:5,child:ListView(primary:false,key:const PageStorageKey('share-desktop-left'),children:[panels.first,...panels.skip(2)])),
       const SizedBox(width:20),
