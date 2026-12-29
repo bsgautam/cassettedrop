@@ -9,3 +9,6 @@
 
 /* Landing information and legal navigation retain the existing palette. */
 #how-it-works a,.footer-links a{color:#a1efe7;text-underline-offset:3px}.footer-links{display:flex;flex-wrap:wrap;gap:0 6px;align-items:center}.footer-links a:focus-visible,#how-it-works a:focus-visible{outline:2px solid #9cefe4;outline-offset:3px}
+
+/* Keep the desktop headline and decorative cassette in separate columns. */
+@media(min-width:761px){.hero h1{max-width:52%;font-size:clamp(52px,6vw,84px);letter-spacing:-4px}.hero p{max-width:min(490px,48%)}.hero-orb{width:43%;right:0;z-index:0}}
