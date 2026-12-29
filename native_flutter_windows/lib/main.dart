@@ -152,14 +152,25 @@ class _HomeState extends State<Home>{
       final desktop=(widget.desktopPreview??Platform.isWindows)&&box.maxWidth>=800;
       final tabs=const [NavigationDestination(icon:Icon(Icons.swap_horiz),label:'Share'),NavigationDestination(icon:Icon(Icons.history),label:'History'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Settings')];
       if(!desktop)return Scaffold(appBar:AppBar(backgroundColor:dark,title:Row(children:[Image.asset('assets/cassette-logo.png',width:28,height:28),const SizedBox(width:8),const Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800))]),actions:[Padding(padding:const EdgeInsets.only(right:12),child:Center(child:statusChip()))]),body:SafeArea(child:IndexedStack(index:tab,children:[_share(),_history(),_settings()])),bottomNavigationBar:NavigationBar(backgroundColor:const Color(0xff101e2f),selectedIndex:tab,onDestinationSelected:(i)=>setState(()=>tab=i),destinations:tabs));
+      // At 125% DPI the same outer Windows footprint has only ~934 logical
+      // pixels. Keep the two transfer panels, but let navigation wrap instead of
+      // forcing a wide segmented control between the full logo and status.
+      final compactHeader=box.maxWidth<1080||MediaQuery.textScalerOf(context).scale(14)>15.5;
+      final brand=Row(mainAxisSize:MainAxisSize.min,children:[
+        Image.asset('assets/cassette-logo.png',width:30,height:30),const SizedBox(width:8),const Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800,fontSize:20)),
+      ]);
+      final nav=compactHeader
+        ?Wrap(alignment:WrapAlignment.center,spacing:8,runSpacing:6,children:[for(var i=0;i<tabs.length;i++)ChoiceChip(label:Text(tabs[i].label),avatar:tabs[i].icon,selected:tab==i,showCheckmark:false,onSelected:(_)=>setState(()=>tab=i))])
+        :SegmentedButton<int>(segments:[for(var i=0;i<tabs.length;i++)ButtonSegment<int>(value:i,label:Text(tabs[i].label),icon:tabs[i].icon)],selected:{tab},onSelectionChanged:(values)=>setState(()=>tab=values.first),showSelectedIcon:false);
       return Scaffold(body:SafeArea(child:Column(children:[
-        Padding(padding:const EdgeInsets.symmetric(horizontal:24,vertical:14),child:Row(children:[
-          Image.asset('assets/cassette-logo.png',width:30,height:30),const SizedBox(width:8),const Text('CassetteDrop',style:TextStyle(fontWeight:FontWeight.w800,fontSize:20)),
-          Expanded(child:Center(child:SegmentedButton<int>(segments:[for(var i=0;i<tabs.length;i++)ButtonSegment<int>(value:i,label:Text(tabs[i].label),icon:tabs[i].icon)],selected:{tab},onSelectionChanged:(values)=>setState(()=>tab=values.first),showSelectedIcon:false))),
-          statusChip(),
-        ])),const Divider(height:1,color:border),
+        Padding(padding:EdgeInsets.symmetric(horizontal:24,vertical:compactHeader?10:14),
+          child:compactHeader?Column(mainAxisSize:MainAxisSize.min,children:[
+            SizedBox(width:double.infinity,child:Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,spacing:12,runSpacing:6,children:[brand,statusChip()])),
+            const SizedBox(height:6),nav,
+          ]):Row(children:[brand,Expanded(child:Center(child:nav)),statusChip()])),
+        const Divider(height:1,color:border),
         Expanded(child:IndexedStack(index:tab,children:[_share(desktop:true),_history(),_settings()])),
-        const Divider(height:1,color:border),const Padding(padding:EdgeInsets.symmetric(vertical:10,horizontal:24),child:Row(children:[Text('CassetteDrop © 2026 Bhopendra Singh Gautam',style:TextStyle(color:Colors.white60,fontSize:12)),Spacer(),Text('Native desktop • encrypted peer-to-peer',style:TextStyle(color:Colors.white54,fontSize:12))])),
+        const Divider(height:1,color:border),const Padding(padding:EdgeInsets.symmetric(vertical:10,horizontal:24),child:SizedBox(width:double.infinity,child:Wrap(alignment:WrapAlignment.spaceBetween,spacing:12,runSpacing:4,children:[Text('CassetteDrop © 2026 Bhopendra Singh Gautam',style:TextStyle(color:Colors.white60,fontSize:12)),Text('Native desktop • encrypted peer-to-peer',style:TextStyle(color:Colors.white54,fontSize:12))]))),
       ])));
     });
   }
