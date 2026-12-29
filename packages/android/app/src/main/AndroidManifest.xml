@@ -1,11 +1,24 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="in.cassettedrop.launcher" android:versionCode="2" android:versionName="1.0.1">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
-    <application android:label="CassetteDrop" android:icon="@drawable/cassette_icon" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false" android:supportsRtl="true">
-        <activity android:name=".MainActivity" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
-        </activity>
-    </application>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="in.cassettedrop.launcher" android:versionCode="3" android:versionName="1.0.2">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <queries>
+    <package android:name="com.android.chrome"/>
+    <package android:name="com.chrome.beta"/>
+    <package android:name="com.chrome.dev"/>
+    <package android:name="com.chrome.canary"/>
+    <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
+  </queries>
+  <application android:label="CassetteDrop" android:icon="@drawable/cassette_icon" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false" android:supportsRtl="true">
+    <meta-data android:name="asset_statements" android:resource="@string/asset_statements"/>
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+      <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="https" android:host="cassettedrop.vercel.app" android:path="/app/"/>
+      </intent-filter>
+    </activity>
+  </application>
 </manifest>
+

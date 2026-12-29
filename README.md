@@ -30,14 +30,14 @@ Actual CassetteDrop landing page.
 ![PWA](https://img.shields.io/badge/PWA-5A0FC8?style=flat-square&logo=pwa&logoColor=white)
 ![Vercel](https://img.shields.io/badge/Vercel-000000?style=flat-square&logo=vercel&logoColor=white)
 ![NSIS](https://img.shields.io/badge/NSIS-Windows%20installer-0078D4?style=flat-square&logo=windows&logoColor=white)
-![Android](https://img.shields.io/badge/Android-Java%20companion-3DDC84?style=flat-square&logo=android&logoColor=black)
+![Android](https://img.shields.io/badge/Android-Java%20TWA-3DDC84?style=flat-square&logo=android&logoColor=black)
 
 ## Download
 
 | Platform | Package |
 | :-- | :-- |
 | Windows | [Setup ZIP](https://cassettedrop.vercel.app/CassetteDrop-Windows-Setup.zip) — unsigned installer; browser app-mode launcher |
-| Android | [Companion test APK](https://cassettedrop.vercel.app/CassetteDrop-Android-companion.apk) — test-signed; opens the web app |
+| Android | [Android app APK](https://cassettedrop.vercel.app/CassetteDrop-Android.apk) — test-signed Trusted Web Activity; full-screen after verified domain association |
 | iOS & iPadOS | [Open in Safari](https://cassettedrop.vercel.app/app/) → Share → Add to Home Screen |
 | Every platform | [Open CassetteDrop](https://cassettedrop.vercel.app/app/) |
 | Package checksums | [SHA-256](https://cassettedrop.vercel.app/checksums.txt) |
@@ -51,7 +51,7 @@ The app does not upload your files to a file server. WebRTC's ordered, encrypted
 ## Install and limits
 
 - Windows: download the setup ZIP from the website, extract and run the unsigned per-user installer; no admin required. It opens the dedicated /app/ workspace using Chrome or Edge app mode, not the public website. Install the updated setup over the earlier Windows setup to refresh its shortcut. Alternatively install from Edge/Chrome directly.
-- Android: Chrome menu → Install app/Add to Home screen. The optional test-signed Android companion APK (Android 8+) opens the dedicated transfer app; it is not a native transfer engine. The 0.1.2 companion has a new test signing certificate: uninstall the older companion APK before installing this version if Android reports a signature mismatch. Browser PWA installations are unaffected.
+- Android: Chrome menu → Install app/Add to Home screen. The Android 1.0.2 test APK (Android 8+) uses a Trusted Web Activity with a compatible Chrome provider. It checks Digital Asset Links for the exact domain and signing certificate, then launches the dedicated app full-screen. If verification fails, it shows an in-app retry screen instead of opening an ordinary browser. It is not a separate native transfer engine. The new test certificate requires uninstalling the older companion APK before installing this version. Browser PWA installations are unaffected.
 - iOS/iPadOS: Safari Share → Add to Home Screen. No native signed App Store build is included.
 - All platforms: keep both apps open. Native background receiving is not guaranteed. Notifications depend on browser and OS permissions.
 - Browser memory receiver has a 128 MiB cap. Supported desktop Chrome/Edge may stream directly to a user-selected writable file; storage, OS and connection constraints still apply. One file at a time; interrupted transfers restart, not resume.
