@@ -1,0 +1,2 @@
+# CassetteDrop Windows Setup
+This is a native NSIS setup installer installing a browser-hosted launcher, not a separate native transfer engine. It uses Edge/Chrome app mode, falling back to the default browser. Unsigned, no administrator rights, no background service. Build by running `makensis CassetteDrop-Setup.nsi` from this directory with NSIS 3.11 or compatible. Setup and uninstall touch only this app's per-user files, Start menu shortcut and uninstall registry entry.

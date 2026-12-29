@@ -1,0 +1,3 @@
+# CassetteDrop Android companion
+A minimal native Android launcher for the public CassetteDrop web app, not a native file transfer implementation. No permissions, advertising, trackers, embedded signing key, or file access. Site code runs in the user's browser, which handles WebRTC, file selection, download and foreground transfer. Android 8+.
+Build from the source using Android SDK 35, Build Tools 35, Java and standard aapt2/d8/apksigner. Use your own trusted signing key. A test-signed APK may require allowing installation from a specific source, and is not published on Google Play. The PWA installation route in Chrome is recommended for standalone app-window behavior.

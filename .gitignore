@@ -1,0 +1,10 @@
+CassetteDrop-*.png
+qa-fixture.bin
+qa-received.bin
+*.tar.gz
+.env*
+*.jks
+*.keystore
+*.key
+android-build/
+android-sdk/

@@ -1,0 +1,2 @@
+da2cd76602600b968d8ddbc62fc19e7f6f088a63868814b1f2aab5e9683e91f6  CassetteDrop-Windows-Setup.zip
+802c7e1324ee2943ec36f06573f24f7df025d6520e36ccf40967ac3a6b4174a3  CassetteDrop-Android-companion.apk
