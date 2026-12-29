@@ -73,11 +73,11 @@ void main(){
      final fixture=QuickFixtureController(fails);
      await tester.pumpWidget(MaterialApp(home:Home(desktopPreview:true,controllerOverride:fixture,lanAddressProvider:()async=>['192.168.4.12'])));
      await tester.pumpAndSettle();await tester.tap(find.text('Quick pair'));await tester.pumpAndSettle();
-     await tester.tap(find.text('Create • 192.168.4.12'));await tester.pump();await tester.pump(const Duration(milliseconds:200));
+     await tester.tap(find.text('Create & auto-save • 192.168.4.12'));await tester.pump();await tester.pump(const Duration(milliseconds:200));
      expect(find.text('Preparing…'),findsOneWidget);
      expect(find.text('Cancel setup'),findsOneWidget);
      await tester.pump(const Duration(milliseconds:450));await tester.pumpAndSettle();
-     expect(fixture.selected,'192.168.4.12');
+     expect(fixture.selected,'192.168.4.12');expect(fixture.autoSaveRequested,true);
      if(fails){
        expect(find.text('No host candidate for selected adapter. Use manual pairing.'),findsWidgets);
        expect(find.text('Quick pair').hitTestable(),findsOneWidget);
@@ -99,7 +99,9 @@ class QuickFixtureController extends TransferController{
   String? selected;
   QuickFixtureController(this.fails);
   @override Future<void> initialize()async{}
-  @override Future<void> createQuickInvite(String ip)async{
+  bool autoSaveRequested=false;
+  @override Future<void> createQuickInvite(String ip,{bool autoSave=false})async{
+    autoSaveRequested=autoSave;
     selected=ip;pairing=true;status='Gathering local Wi-Fi route…';notifyListeners();
     await Future<void>.delayed(const Duration(milliseconds:500));
     pairing=false;

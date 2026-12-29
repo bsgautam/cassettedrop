@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'lan_pairing.dart';
+import 'session_trust.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -102,20 +103,54 @@ class HistoryEntry{
   Map<String,dynamic> toJson()=>{'name':name,'direction':direction,'peer':peer,'status':status,'location':location,'size':size,'time':time,'privatePath':privatePath};
   static HistoryEntry fromJson(Map<String,dynamic> j)=>HistoryEntry(j['name'],j['direction'],j['peer'],j['status'],j['location']??'',j['size'],j['time'],privatePath:j['privatePath']);
 }
+// Full proof of the exact two SDP fingerprints. The short display remains
+// compatible with manual/browser pairing; Quick Pair requires SHA-256 DTLS
+// fingerprints and never grants trust from the short display alone.
+String? sdpFingerprintProof(String? a,String? b,{bool strict=false}){
+  if(a==null||b==null)return null;
+  String? extract(String value){
+    final matches=RegExp(r'^a=fingerprint:.*$',multiLine:true).allMatches(value).map((m)=>m.group(0)!.trim()).toList();
+    if(matches.isEmpty)return null;
+    if(strict){
+      final pattern=RegExp(r'^a=fingerprint:sha-256 ([0-9a-f]{2}(?::[0-9a-f]{2}){31})$',caseSensitive:false);
+      final canonical=<String>{};
+      for(final line in matches){final m=pattern.firstMatch(line);if(m==null)return null;canonical.add('a=fingerprint:sha-256 '+m.group(1)!.toUpperCase());}
+      if(canonical.length!=1)return null;
+      return canonical.single;
+    }
+    return matches.first;
+  }
+  final x=extract(a),y=extract(b);if(x==null||y==null)return null;
+  final lines=[x,y]..sort();return crypto.sha256.convert(utf8.encode(lines.join('|'))).toString();
+}
 class TransferController extends ChangeNotifier {
   static const nativeFiles=MethodChannel('in.cassettedrop/native_files');
   RTCPeerConnection? _pc; RTCDataChannel? _dc;
   LanPairingHost? _lanHost;
   String? quickToken; DateTime? quickExpiresAt;
   Future<void> _messages=Future.value(),_historyWrite=Future.value();
-  int _epoch=0;bool _disposed=false,_helloSent=false;
-  bool pairing=false,connected=false,fingerprintConfirmed=false,trustedAutoSave=false,exportToDownloads=true,notifications=false;
+  int _epoch=0;bool _disposed=false,_helloSent=false,_helloValidated=false;
+  final _trust=SessionTrustState();String _actualProof='';
+  bool pairing=false,connected=false,exportToDownloads=true,notifications=false;
   String status='Not connected',peer='',fingerprint='',detail='',deviceName=Platform.isAndroid?'Android':'My device';
   String? role,sid;PairCode? output;IncomingOffer? pending;ActiveTransfer? transfer;
   final List<HistoryEntry> history=[];
-  String get localName=>deviceName.trim().isEmpty?'My device':String.fromCharCodes(deviceName.trim().runes.take(50));
-  bool get canSend=>connected&&peer.isNotEmpty&&pending==null&&transfer==null;
-  bool get canTrust=>connected&&peer.isNotEmpty&&fingerprint.isNotEmpty&&fingerprintConfirmed&&pending==null&&transfer==null;
+  String get localName{final cleaned=deviceName.replaceAll(RegExp(r'[\x00-\x1f\x7f]'),' ').trim();return cleaned.isEmpty?'My device':String.fromCharCodes(cleaned.runes.take(50));}
+  bool get quickPairMode=>_trust.quickMode;
+  bool get quickPairAuthenticated=>_trust.quickAuthenticated;
+  bool get trustedAutoSave=>_trust.enabled;
+  bool get autoSaveQuotaAvailable=>_trust.quotaAvailable;
+  SessionTrustTarget? get manualTrustTarget=>pending==null&&transfer==null?_trust.manualTarget:null;
+  bool get canSend=>connected&&_helloValidated&&peer.isNotEmpty&&(!_trust.quickMode||_trust.quickAuthenticated)&&pending==null&&transfer==null;
+  bool get canTrust=>manualTrustTarget!=null;
+  void _syncTrust(){
+    _trust.updateIdentity(_epoch,sid:sid??'',peer:peer,proof:_actualProof,connected:connected,helloValidated:_helloValidated);
+    if(_trust.quickProofMismatch||(_trust.quickMode&&_trust.invalidated)){_trust.invalidate(_epoch);unawaited(reset(message:'Secure pairing fingerprint changed. Reconnect.'));return;}
+    if(_trust.quickMode&&connected&&pending==null&&transfer==null){
+      status=_trust.quickAuthenticated?'Connected':'Finishing pairing…';
+      detail=_trust.quickAuthenticated?(_trust.enabled?'Securely connected • auto-save on for this session.':'Securely connected • manual receive.'):'Finishing secure pairing…';
+    }
+  }
   // Throttle visual progress, never transfer work, ACKs or integrity checks.
   final Stopwatch _paintClock=Stopwatch()..start();
   int _lastPaintUs=-100000;
@@ -141,15 +176,18 @@ class TransferController extends ChangeNotifier {
     _historyWrite=_historyWrite.catchError((_){}).then((_)async{try{final f=await _historyFile();final part=File(f.path+'.new');await part.writeAsString(data,flush:true);await part.rename(f.path);}catch(_){}});}
   void setName(String n){deviceName=n;_persist();_emit();}
   void clearHistory(){history.clear();_persist();_emit();}
-  void compareFingerprint(bool confirmed){fingerprintConfirmed=confirmed&&connected&&peer.isNotEmpty&&fingerprint.isNotEmpty;if(!fingerprintConfirmed)trustedAutoSave=false;_emit();}
-  void trustForSession(bool enabled){if(enabled&&!canTrust)throw StateError('Confirm matching fingerprint first.');trustedAutoSave=enabled;_emit();}
+  void trustForSession(bool enabled,{SessionTrustTarget? target,bool fingerprintMatched=false}){
+    if(!enabled){_trust.disable();if(_trust.quickMode&&connected&&pending==null&&transfer==null)detail='Securely connected • auto-save off.';_emit();return;}
+    if(pending!=null||transfer!=null)throw StateError('Finish current transfer before changing trust.');
+    _trust.grantManual(target,fingerprintMatched:fingerprintMatched);_emit();
+  }
   Future<void> setNotifications(bool enabled)async{if(!enabled){notifications=false;_emit();return;}try{notifications=(await nativeFiles.invokeMethod<bool>('requestNotifications'))??false;}catch(_){notifications=false;} _emit();}
   void _notify(String event){if(notifications){unawaited(nativeFiles.invokeMethod<dynamic>('showTransferNotification',{'event':event}).then<void>((_){}).catchError((_){ }));}}
   void _record(ActiveTransfer t,String st,{String location='',String? privatePath}){
     history.insert(0,HistoryEntry(t.name,t.direction,peer.isEmpty?'Peer':peer,st,location,t.size,DateTime.now().millisecondsSinceEpoch,privatePath:privatePath));if(history.length>30)history.removeRange(30,history.length);_persist();}
   Future<void> reset({String message='Disconnected'})async{
-    if(transfer?.finalizing==true){connected=false;trustedAutoSave=false;fingerprintConfirmed=false;status='Saving verified file';detail='Connection ended; saving verified file locally.';_emit();return;}
-    _epoch++;final host=_lanHost;_lanHost=null;quickToken=null;quickExpiresAt=null;pairing=false;connected=false;fingerprintConfirmed=false;trustedAutoSave=false;fingerprint='';_helloSent=false;
+    if(transfer?.finalizing==true){connected=false;_helloValidated=false;_trust.invalidate(_epoch);status='Saving verified file';detail='Connection ended; saving verified file locally.';_emit();return;}
+    _epoch++;final host=_lanHost;_lanHost=null;quickToken=null;quickExpiresAt=null;pairing=false;connected=false;_trust.reset(_epoch);_actualProof='';fingerprint='';_helloSent=false;_helloValidated=false;
     final dc=_dc,p=_pc;_dc=null;_pc=null;role=null;sid=null;output=null;pending=null;
     final t=transfer;transfer=null;if(t!=null){t.canceled=true;_record(t,'Interrupted');}
     peer='';status='Not connected';detail=message;_emit();
@@ -199,40 +237,45 @@ class TransferController extends ChangeNotifier {
       output=PairCode('answer',code.sid,d.sdp!);status=connected?'Connected':'Waiting for peer';detail='Send this answer back to the inviter.';pairing=false;_emit();await _calculateFingerprint(ep);
     }catch(e){if(_live(ep))await reset(message:e.toString());}
   }
-  Future<void> createQuickInvite(String localIpv4)async{
+  Future<void> createQuickInvite(String localIpv4,{bool autoSave=false})async{
     if(!Platform.isWindows)throw UnsupportedError('Quick pairing is hosted by Windows in this preview.');
     if(pairing||transfer!=null||pending!=null)throw StateError('Finish the current action first.');
     if(!(await availableLanIpv4()).contains(localIpv4))throw StateError('This local LAN address is no longer available.');
-    await reset(message:'');final ep=_epoch;role='offer';sid=randomId();pairing=true;status='Preparing quick pair…';_emit();
+    final clearing=reset(message:'');final ep=_epoch;await clearing;if(!_live(ep))return;role='offer';sid=randomId();_trust.beginQuick(ep,autoSave:autoSave);pairing=true;status='Preparing quick pair…';_emit();
     try{
       final p=await _newPeer(ep,localOnly:true);final init=RTCDataChannelInit()..ordered=true;
       _bind(await p.createDataChannel('cassettedrop',init),ep);
       final desc=await _gather(p,ep,await p.createOffer());if(!_live(ep,p))return;
       final offer=PairCode('offer',sid!,filterLanSdp(desc.sdp!,localIpv4));
+      String? expectedQuickProof;
       final host=await LanPairingHost.start(localIpv4:localIpv4,offer:jsonEncode(offer.toJson()),onAnswer:(raw)async{
         if(!_live(ep,p)||connected)throw StateError('Quick pairing session ended.');
         final answer=jsonPairCode(raw);if(answer.type!='answer'||answer.sid!=sid)throw StateError('Wrong quick pairing session.');
+        expectedQuickProof=sdpFingerprintProof(offer.sdp,answer.sdp,strict:true);if(expectedQuickProof==null)throw StateError('Missing or invalid secure DTLS fingerprint.');
         pairing=true;status='Connecting…';_emit();
         await p.setRemoteDescription(RTCSessionDescription(answer.sdp,'answer'));if(!_live(ep,p))throw StateError('Pairing canceled.');
         await _calculateFingerprint(ep);if(!_live(ep,p))throw StateError('Pairing canceled.');pairing=false;_emit();
-      },onError:(_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair failed. Try manual pairing.'));});
+      },onError:(_){if(_live(ep,p))unawaited(reset(message:'Quick pair failed. Try manual pairing.'));});
       if(!_live(ep,p)){await host.close();return;}
       _lanHost=host;quickToken=host.token;quickExpiresAt=host.expiresAt;
       pairing=false;status='Waiting for phone';detail='Scan the private quick-pair QR on Android. It expires automatically.';_emit();
       unawaited(host.done.then<void>((_){
         if(!_live(ep,p)||!identical(_lanHost,host))return;
         _lanHost=null;quickToken=null;quickExpiresAt=null;
-        if(!host.isClaimed&&!connected){unawaited(reset(message:'Quick-pair invite expired. Create a new invite.'));}else{_emit();}
+        if(host.completedSuccessfully&&expectedQuickProof!=null&&sid==offer.sid){
+          _trust.completeQuick(ep,offer.sid,expectedQuickProof!);_syncTrust();_emit();
+        }else{unawaited(reset(message:'Quick pair did not finish securely. Create a new invite.'));}
       }).catchError((_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair ended. Try manual pairing.'));}));
     }catch(e){if(_live(ep))await reset(message:e.toString());}
   }
-  Future<void> joinQuickInvite(String token,String localIpv4,{required bool confirmed})async{
+  Future<void> joinQuickInvite(String token,String localIpv4,{required bool confirmed,bool autoSave=false})async{
     if(!Platform.isAndroid)throw UnsupportedError('Quick-pair scanning is supported on Android in this preview.');
     if(!confirmed)throw StateError('Review and confirm this private LAN invite first.');
     if(pairing||transfer!=null||pending!=null)throw StateError('Finish the current action first.');
     final invite=LanPairingClient.inspect(token);
     if(!sameLanSubnet(localIpv4,invite.host)||!(await availableLanIpv4()).contains(localIpv4))throw StateError('Windows and phone must use the same private /24 Wi-Fi network.');
-    await reset(message:'');final ep=_epoch;pairing=true;status='Connecting to Windows…';_emit();
+    final clearing=reset(message:'');final ep=_epoch;await clearing;if(!_live(ep))return;_trust.beginQuick(ep,autoSave:autoSave);pairing=true;status='Connecting to Windows…';_emit();
+    String? expectedQuickProof;
     try{
       await LanPairingClient.exchange(token,(raw)async{
         if(!_live(ep))throw StateError('Quick pairing canceled.');
@@ -242,10 +285,12 @@ class TransferController extends ChangeNotifier {
         await p.setRemoteDescription(RTCSessionDescription(offer.sdp,'offer'));
         final desc=await _gather(p,ep,await p.createAnswer());if(!_live(ep,p))throw StateError('Quick pairing canceled.');
         final answer=PairCode('answer',offer.sid,filterLanSdp(desc.sdp!,localIpv4));
+        expectedQuickProof=sdpFingerprintProof(offer.sdp,answer.sdp,strict:true);if(expectedQuickProof==null)throw StateError('Missing or invalid secure DTLS fingerprint.');
         return jsonEncode(answer.toJson());
       },localIpv4:localIpv4,confirmed:true);
       if(!_live(ep))return;
-      pairing=false;status=connected?'Connected':'Connecting…';detail='Quick pair exchanged. Compare fingerprints on both devices.';_emit();await _calculateFingerprint(ep);
+      if(expectedQuickProof==null||sid==null)throw StateError('Secure pairing did not produce a fingerprint.');
+      _trust.completeQuick(ep,sid!,expectedQuickProof!);pairing=false;status=connected?'Finishing pairing…':'Connecting…';detail='Finishing secure pairing…';_syncTrust();_emit();await _calculateFingerprint(ep);
     }catch(e){if(_live(ep))await reset(message:e.toString());}
   }
   void _bind(RTCDataChannel ch,int ep){if(!_live(ep))return;_dc=ch;ch.bufferedAmountLowThreshold=windowSize~/2;
@@ -253,15 +298,16 @@ class TransferController extends ChangeNotifier {
     ch.onMessage=(m){if(!_live(ep)||!identical(_dc,ch))return;_messages=_messages.then((_)async{if(_live(ep)&&identical(_dc,ch))await _onMessage(m,ep);}).catchError((Object e,StackTrace st)async{if(_live(ep)){try{await _ctl({'t':'cancel','reason':'Transfer protocol error'});}catch(_){}await _abort('Transfer failed: $e');}});};
     if(ch.state==RTCDataChannelState.RTCDataChannelOpen)unawaited(_opened(ch,ep));
   }
-  Future<void> _opened(RTCDataChannel ch,int ep)async{if(!_live(ep)||!identical(_dc,ch)||_helloSent)return;_helloSent=true;connected=true;status='Connected';pairing=false;detail='Compare fingerprints on both devices.';_emit();try{await _ctl({'t':'hello','name':localName,'sid':sid});await _calculateFingerprint(ep);}catch(e){if(_live(ep))await reset(message:e.toString());}}
+  Future<void> _opened(RTCDataChannel ch,int ep)async{if(!_live(ep)||!identical(_dc,ch)||_helloSent)return;_helloSent=true;connected=true;status=_trust.quickMode?'Finishing pairing…':'Connected';pairing=false;detail=_trust.quickMode?'Finishing secure pairing…':'Connected. Compare fingerprints only if enabling manual auto-save.';_syncTrust();_emit();try{await _ctl({'t':'hello','name':localName,'sid':sid});await _calculateFingerprint(ep);}catch(e){if(_live(ep))await reset(message:e.toString());}}
   Future<void> _calculateFingerprint(int ep)async{
     final p=_pc;if(p==null)return;final a=await p.getLocalDescription(),b=await p.getRemoteDescription();if(!_live(ep,p))return;
-    final reg=RegExp(r'^a=fingerprint:.*$',multiLine:true);
-    final lines=[reg.firstMatch(a?.sdp??'')?.group(0)?.trim()??'',reg.firstMatch(b?.sdp??'')?.group(0)?.trim()??''];
-    if(lines.any((x)=>x.isEmpty))return;lines.sort();
-    final f=crypto.sha256.convert(utf8.encode(lines.join('|'))).toString().substring(0,12).toUpperCase();
-    final display=f.substring(0,4)+' · '+f.substring(4,8)+' · '+f.substring(8,12);
-    if(fingerprint!=display){fingerprint=display;fingerprintConfirmed=false;trustedAutoSave=false;}_emit();
+    if(a?.sdp==null||b?.sdp==null)return;
+    final proof=sdpFingerprintProof(a!.sdp,b!.sdp,strict:_trust.quickMode);
+    if(proof==null){if(_trust.quickMode)await reset(message:'Secure DTLS fingerprint could not be verified; reconnect.');return;}
+    _actualProof=proof;
+    final f=proof.substring(0,12).toUpperCase();
+    fingerprint=f.substring(0,4)+' · '+f.substring(4,8)+' · '+f.substring(8,12);
+    _syncTrust();_emit();
   }
   Future<void> _ctl(Map<String,dynamic> m)async{final ch=_dc;if(ch==null||ch.state!=RTCDataChannelState.RTCDataChannelOpen)throw StateError('Peer not connected.');await ch.send(RTCDataChannelMessage(jsonEncode(m)));}
   Future<void> offerFile(File file)async{
@@ -350,17 +396,23 @@ class TransferController extends ChangeNotifier {
     }
     final text=event.text;if(text.length>2000)throw StateError('Invalid peer message.');
     final decoded=jsonDecode(text);if(decoded is! Map)throw StateError('Invalid peer message.');final m=Map<String,dynamic>.from(decoded);
-    if(m['t']=='hello'){if(m['sid']!=sid||m['name'] is! String)throw StateError('Wrong pairing session.');
-      final remote=String.fromCharCodes((m['name'] as String).runes.take(50));if(peer.isNotEmpty&&peer!=remote){trustedAutoSave=false;fingerprintConfirmed=false;}
-      peer=remote.trim().isEmpty?'Peer':remote;detail='Connected to '+peer+'. Compare fingerprints.';_emit();await _calculateFingerprint(ep);return;
+    if(m['t']=='hello'){
+      final value=m['name'];
+      if(m['sid']!=sid||sid==null||value is! String||value.trim().isEmpty||value.runes.length>50||RegExp(r'[\x00-\x1f\x7f]').hasMatch(value)){
+        _trust.invalidate(ep);_helloValidated=false;await reset(message:'Malformed peer identity. Pair again.');return;
+      }
+      final remote=value.trim();
+      if(_helloValidated&&peer!=remote){_trust.invalidate(ep);_helloValidated=false;await reset(message:'Peer identity changed. Pair again.');return;}
+      peer=remote;_helloValidated=true;detail=_trust.quickMode?'Finishing secure pairing…':'Connected to '+peer+'.';_syncTrust();_emit();await _calculateFingerprint(ep);return;
     }
-    if(peer.isEmpty)throw StateError('Missing peer identity.');
+    if(peer.isEmpty||!_helloValidated)throw StateError('Missing peer identity.');
     if(m['t']=='offer'){
       if(m['id'] is! String||!RegExp(r'^[0-9a-f]{32}$').hasMatch(m['id'])||m['size'] is! int||m['size']<0||m['name'] is! String)throw StateError('Invalid offer.');
+      if(_trust.quickMode&&!_trust.quickAuthenticated){await _ctl({'t':'reject','id':m['id'],'reason':'Secure pairing is finishing; retry shortly.'});return;}
       if(transfer!=null||pending!=null){await _ctl({'t':'reject','id':m['id'],'reason':'Receiver busy'});return;}
       if(m['size']>maximumFileSize){await _ctl({'t':'reject','id':m['id'],'reason':'File exceeds receiver limit'});return;}
       pending=IncomingOffer(m['id'],safeName(m['name']),m['size']);detail=peer+' wants to send '+pending!.name;_notify('incoming');_emit();
-      if(trustedAutoSave&&fingerprintConfirmed&&fingerprint.isNotEmpty&&connected)await accept();return;
+      if(_trust.reserveAutoReceive(pending!.size))await accept();else if(trustedAutoSave){detail='Auto-save session limit reached. Review this incoming file.';_emit();}return;
     }
     final t=transfer;
     if(m['t']=='cancel'){if(t==null&&pending==null)return;if(m['id']!=null&&m['id']!=t?.id&&m['id']!=pending?.id)return;await _abort('Canceled by peer.');return;}

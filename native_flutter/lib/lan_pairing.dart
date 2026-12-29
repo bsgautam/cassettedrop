@@ -214,13 +214,15 @@ class LanPairingHost{
   final Completer<void> _done=Completer<void>();
   final Set<_Channel> _channels={};
   StreamSubscription<Socket>? _subscription;Timer? _timer;
-  bool _closed=false,_claimed=false;int _attempts=0;
+  bool _closed=false,_claimed=false,_completedSuccessfully=false;int _attempts=0;
   LanPairingHost._(this._server,this._wire,this._offer,this._offerSid,this._onAnswer,this._onError,this._peerCheck);
   String get localIpv4=>_wire.host;
   int get port=>_wire.port;
   DateTime get expiresAt=>_wire.expiresAt;
   bool get isClosed=>_closed;
   bool get isClaimed=>_claimed;
+  /// True only after the authenticated answer was applied and the ACK sent.
+  bool get completedSuccessfully=>_completedSuccessfully;
   Future<void> get done=>_done.future;
   String get token{
     if(_closed||_claimed)throw const LanPairingException('LAN invitation is no longer active.');
@@ -276,7 +278,7 @@ class LanPairingHost{
       if(_closed)throw const LanPairingException('LAN pairing canceled.');
       await Future<void>.sync(()=>_onAnswer(answer)).timeout(_signalTimeout);_wire.checkFresh();
       if(_closed)throw const LanPairingException('LAN pairing canceled.');
-      await secure.send('ok',h2c:true,sequence:2,kind:3);success=true;
+      await secure.send('ok',h2c:true,sequence:2,kind:3);success=true;_completedSuccessfully=true;
     }catch(_){if(won&&!_closed)_report('LAN pairing did not complete. Generate a new QR or use manual pairing.');}
     finally{_channels.remove(c);await c.close(graceful:success);if(won)await close();}
   }

@@ -76,11 +76,11 @@ class _HomeState extends State<Home>{
       final labels=widget.lanAddressProvider==null?await availableLanIpv4Labels():<String,String>{for(final ip in await widget.lanAddressProvider!())ip:''};
       final ips=labels.keys.toList()..sort();
       if(ips.isEmpty)throw StateError('No private LAN IPv4 found. Join the same Wi-Fi or use manual pairing.');
-      final ip=await _selectLanAddress(ips,title:'Create quick pair',message:'Choose the Windows Wi-Fi/LAN address shared with your Android phone. The private invitation expires automatically.',action:'Create',labels:labels);
+      final ip=await _selectLanAddress(ips,title:'Create quick pair',message:'Choose the same Wi-Fi adapter. Creating this code allows auto-save from the verified scanned peer for this session only.',action:'Create & auto-save',labels:labels);
       if(ip==null||!mounted)return;
       attempt=++_quickAttempt;
       setState((){_quickStarting=true;_quickFailure=null;});
-      await controller.createQuickInvite(ip);
+      await controller.createQuickInvite(ip,autoSave:true);
       if(!mounted||attempt!=_quickAttempt)return;
       if(controller.quickToken==null)throw StateError(controller.detail.isNotEmpty?controller.detail:'Quick pair did not create a QR. Retry or use manual pairing.');
       setState(()=>_quickStarting=false);
@@ -105,9 +105,9 @@ class _HomeState extends State<Home>{
       final invite=LanPairingClient.inspect(raw);
       final ips=(await availableLanIpv4()).where((ip)=>sameLanSubnet(ip,invite.host)).toList();
       if(ips.isEmpty)throw StateError('Phone is not on the Windows private /24 Wi-Fi network. Connect to the same Wi-Fi or use manual pairing.');
-      final ip=await _selectLanAddress(ips,title:'Review Windows quick pair',message:'Connect to Windows at ${invite.host} on your local network? No connection is made until you confirm. Compare the fingerprint after pairing. Auto-save remains off.',action:'Connect');
+      final ip=await _selectLanAddress(ips,title:'Review Windows quick pair',message:'Connect to Windows at ${invite.host}? This allows auto-save from this verified peer until disconnect. No connection is made until you confirm.',action:'Connect & auto-save');
       if(ip==null||!mounted)return;
-      await controller.joinQuickInvite(raw,ip,confirmed:true);
+      await controller.joinQuickInvite(raw,ip,confirmed:true,autoSave:true);
     });
   }
   Future<void> _showQuickQR()async{
@@ -128,7 +128,7 @@ class _HomeState extends State<Home>{
           if(active&&side>matrix.paddedCount*2)...[
             SizedBox(width:side,height:side,child:PairQrView(matrix:matrix)),
             const SizedBox(height:8),Text('Expires at ${TimeOfDay.fromDateTime(expires.toLocal()).format(ctx)}',style:const TextStyle(color:teal)),
-            const Text('Same Wi-Fi • compare fingerprints',textAlign:TextAlign.center,style:TextStyle(fontSize:12)),
+            const Text('Same Wi-Fi • auto-save until disconnect',textAlign:TextAlign.center,style:TextStyle(fontSize:12)),
           ],
           const SizedBox(height:12),
           Wrap(spacing:12,children:[
@@ -170,8 +170,39 @@ class _HomeState extends State<Home>{
   }
   Future<void> _toggleTrust(bool enabled)async{
     if(!enabled){controller.trustForSession(false);return;}
-    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Auto-save from this peer?'),content:Text('Only for the active paired session with '+controller.peer+'. Incoming files will be accepted automatically and saved in Downloads or app-private storage. You can turn this off or cancel a transfer at any time. Never enable it for unknown peers.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Enable for session'))]));
-    if(yes==true)await _run(()async{controller.trustForSession(true);});
+    final target=controller.manualTrustTarget;
+    if(target==null)return;
+    final shown=controller.fingerprint;
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Confirm manual pairing'),
+      content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('Compare this fingerprint with '+controller.peer+' on the other device:'),
+        const SizedBox(height:10),SelectableText(shown,style:const TextStyle(color:teal,fontSize:21,fontWeight:FontWeight.bold)),
+        const SizedBox(height:10),const Text('Only if both fingerprints match, enable automatic receiving from this peer until disconnect.'),
+      ]),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Match & enable auto-save'))],
+    ));
+    if(yes==true)await _run(()async{controller.trustForSession(true,target:target,fingerprintMatched:true);});
+  }
+  List<Widget> _trustControls(){
+    if(!controller.connected)return const [];
+    if(controller.quickPairMode){
+      if(!controller.quickPairAuthenticated)return const [Divider(),Text('Finishing secure pairing…',style:TextStyle(color:teal))];
+      return [
+        const Divider(),
+        Text(controller.trustedAutoSave?(controller.autoSaveQuotaAvailable?'Auto-save on • this session only':'Auto-save limit reached • review incoming files'):'Auto-save off • review incoming files',style:const TextStyle(color:teal,fontWeight:FontWeight.w600)),
+        if(controller.trustedAutoSave)TextButton(onPressed:()=>_toggleTrust(false),child:const Text('Turn off auto-save')),
+      ];
+    }
+    if(controller.fingerprint.isEmpty)return const [];
+    return [
+      const Divider(),
+      const Text('Manual pairing',style:TextStyle(color:teal)),
+      SelectableText(controller.fingerprint,style:const TextStyle(fontSize:19,fontWeight:FontWeight.w800)),
+      Text(controller.trustedAutoSave?(controller.autoSaveQuotaAvailable?'Auto-save on • this session only':'Auto-save limit reached • review incoming files'):'Incoming files require approval.',style:const TextStyle(color:Colors.white60,fontSize:12)),
+      if(controller.trustedAutoSave)TextButton(onPressed:()=>_toggleTrust(false),child:const Text('Turn off auto-save'))
+      else OutlinedButton(onPressed:controller.canTrust?()=>_toggleTrust(true):null,child:const Text('Auto-save for this session')),
+    ];
   }
   Widget panel({required Widget child})=>Padding(padding:const EdgeInsets.only(bottom:10),child:Material(color:surface,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18),side:const BorderSide(color:border)),clipBehavior:Clip.antiAlias,child:Padding(padding:const EdgeInsets.all(14),child:child)));
   Widget statusChip()=>Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:7),decoration:BoxDecoration(color:controller.connected?const Color(0xff164039):const Color(0xff1b344b),borderRadius:BorderRadius.circular(24)),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:168),child:Text(controller.status,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:controller.connected?teal:Colors.white70,fontSize:12,fontWeight:FontWeight.w600))));
@@ -219,7 +250,7 @@ class _HomeState extends State<Home>{
         const SizedBox(height:8),Text(controller.peer.isEmpty?'No paired device':controller.peer,style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
         const SizedBox(height:10),
         if(_windowsUi)...[
-          const Text('Quick pair with Android on the same Wi-Fi.',style:TextStyle(color:Colors.white60,fontSize:12)),
+          const Text('Quick pair on the same Wi-Fi • session auto-save.',style:TextStyle(color:Colors.white60,fontSize:12)),
           const SizedBox(height:8),
           Wrap(spacing:8,runSpacing:6,children:[
             FilledButton.icon(onPressed:busy?null:_createQuick,icon:_quickStarting?const SizedBox(width:16,height:16,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.qr_code),label:Text(_quickStarting?'Preparing…':'Quick pair')),
@@ -246,8 +277,7 @@ class _HomeState extends State<Home>{
           ]),
         ],
         if(!_quickStarting&&(controller.role!=null||controller.connected))TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.reset),child:Text(controller.connected?'Disconnect':'Cancel pairing')),
-        if(controller.fingerprint.isNotEmpty)...[const Divider(),const Text('Compare pairing fingerprint',style:TextStyle(color:teal)),Text(controller.fingerprint,style:const TextStyle(fontSize:21,fontWeight:FontWeight.w800,letterSpacing:1)),CheckboxListTile(contentPadding:EdgeInsets.zero,value:controller.fingerprintConfirmed,onChanged:controller.connected&&controller.peer.isNotEmpty?(v)=>controller.compareFingerprint(v==true):null,title:const Text('Fingerprints match on both screens'),subtitle:const Text('Only enable trust after confirming the match.'))],
-        if(controller.connected||controller.fingerprint.isNotEmpty)SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Trusted-session auto-save'),subtitle:const Text('Off by default. Resets when disconnected.'),value:controller.trustedAutoSave,onChanged:controller.trustedAutoSave||controller.canTrust?(v)=>_toggleTrust(v):null),
+        ..._trustControls(),
       ])),
       if(pending!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('INCOMING FILE',style:TextStyle(color:teal,fontWeight:FontWeight.bold)),const SizedBox(height:8),Text(pending.name,style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(sizeText(pending.size)+' • From '+controller.peer),const SizedBox(height:12),Wrap(spacing:8,children:[FilledButton(onPressed:()=>_run(controller.accept),child:const Text('Accept & save')),OutlinedButton(onPressed:()=>_run(controller.reject),child:const Text('Reject'))])])),
       if(t!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(t.finalizing?'SAVING VERIFIED FILE':t.direction=='send'?'SENDING':'RECEIVING',style:const TextStyle(color:teal)),Text(t.name,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:9),LinearProgressIndicator(value:t.progress),const SizedBox(height:8),Text(sizeText(t.done)+' / '+sizeText(t.size)+' • '+t.speed),TextButton.icon(onPressed:t.finalizing?null:()=>_run(controller.cancel),icon:const Icon(Icons.close),label:Text(t.finalizing?'Saving…':'Cancel transfer'))])),
@@ -282,7 +312,7 @@ class _HomeState extends State<Home>{
       SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Save to Downloads'),subtitle:const Text('When supported, save verified incoming files to Downloads. Otherwise keep a private copy.'),value:controller.exportToDownloads,onChanged:(v)=>setState(()=>controller.exportToDownloads=v)),
       if(Platform.isAndroid)SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Transfer notifications'),subtitle:const Text('Privacy-safe incoming and complete alerts. Permission is requested only when enabled.'),value:controller.notifications,onChanged:(v)=>_run(()=>controller.setNotifications(v))),
     ])),
-    panel(child:const Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('CONNECTION & FILE LIMITS',style:TextStyle(color:teal)),SizedBox(height:8),Text('Files travel directly over an encrypted WebRTC data channel. Each file is checked with a SHA-256 integrity chain before saving. Native preview limit: 2 GiB per file. No server stores files. Auto-save is limited to a fingerprint-confirmed paired session and defaults to off.')])),
+    panel(child:const Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('CONNECTION & FILE LIMITS',style:TextStyle(color:teal)),SizedBox(height:8),Text('Files travel directly over an encrypted WebRTC data channel. Each file is checked with a SHA-256 integrity chain before saving. Native preview limit: 2 GiB per file. No server stores files. Quick Pair grants auto-save only to the verified peer for this session. Manual pairing defaults to approval. Auto-save is capped at 4 GiB and 64 files per session, then review is required.')])),
     if(!Platform.isWindows)const Center(child:Text('CassetteDrop © 2026 Bhopendra Singh Gautam',style:TextStyle(color:Colors.white60,fontSize:12))),
   ]);
 }

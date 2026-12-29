@@ -107,7 +107,7 @@ Future<void> main()async{
     final wrongKey=modifyToken(token,(b){b[22]^=1;});
     await rejects(()=>viaLoopback(wrongKey,fixture.actualPort,
       (_)async{clientCalls++;return signal('answer',testClientIp);}), 'wrong key rejected by server-first proof');
-    yes(!fixture.host.isClaimed&&accepted==0,'wrong key cannot claim invitation or import offer');
+    yes(!fixture.host.isClaimed&&!fixture.host.completedSuccessfully&&accepted==0,'wrong key cannot claim invitation or import offer');
     final w=_WireToken.parse(token),raw=_Channel(await Socket.connect(InternetAddress.loopbackIPv4,fixture.actualPort));
     try {
       await raw.read(68,_handshakeTimeout);
@@ -115,7 +115,7 @@ Future<void> main()async{
       await raw.write(_concat([cn,_proof(w,'client',oldServerNonce,cn)]),_handshakeTimeout);
     } finally {w.clear();await raw.close(graceful:true);}
     await Future<void>.delayed(const Duration(milliseconds:150));
-    yes(!fixture.host.isClaimed&&accepted==0,'replayed challenge proof does not claim invitation');
+    yes(!fixture.host.isClaimed&&!fixture.host.completedSuccessfully&&accepted==0,'replayed challenge proof does not claim invitation');
     await viaLoopback(token,fixture.actualPort,(offer)async{
       clientCalls++;yes(offer==signal('offer',testHostIp),'authenticated encrypted offer delivered');
       return signal('answer',testClientIp);
@@ -123,7 +123,7 @@ Future<void> main()async{
     await fixture.host.done.timeout(const Duration(seconds:5));
     yes(accepted==1&&clientCalls==1&&received==signal('answer',testClientIp),
       'authenticated encrypted answer applied and acknowledgment received');
-    yes(fixture.host.isClaimed&&fixture.host.isClosed,'one-use closes host listener');
+    yes(fixture.host.isClaimed&&fixture.host.isClosed&&fixture.host.completedSuccessfully,'one-use closes host listener after successful authenticated ACK');
     await rejects(()=>viaLoopback(token,fixture.actualPort,(_)async{clientCalls++;return signal('answer',testClientIp);}),
       'reused token cannot connect to closed listener');
     yes(accepted==1&&clientCalls==1,'one session only');
@@ -161,7 +161,7 @@ Future<void> main()async{
   // Private fixture accelerates the exact close path; real host TTL remains 120s.
   expired.host._timer=Timer(const Duration(milliseconds:30),()=>unawaited(expired.host.close()));
   await expired.host.done.timeout(const Duration(seconds:2));
-  yes(expired.host.isClosed,'expiry cleanup closes listener');
+  yes(expired.host.isClosed&&!expired.host.completedSuccessfully,'expiry cleanup closes listener without auth success');
   await rejects((){expired.host.token;},'expired host no longer exposes QR');
   stdout.writeln('LAN_FIXTURE_PASS');
 }
