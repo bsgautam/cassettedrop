@@ -21,3 +21,47 @@
 @media(max-width:720px){.app-top{height:auto;grid-template-columns:1fr auto;padding:9px 14px;gap:10px}.app-top .brand{font-size:18px}.view-nav{grid-row:2;grid-column:1/-1;justify-self:stretch;display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.view-nav button{padding:10px 8px}.app-build{font-size:9px}.app-main{padding:14px;min-width:0}.share-grid{display:flex;flex-direction:column;gap:14px}.drop-panel{min-height:300px;padding:14px;order:1}.share-controls{order:2;padding:3px;gap:12px}.app-main .drop{min-height:236px;margin:13px 0}.cassette-orbit{height:143px;width:215px}.app-main .bubblezone{width:152px}.orbit-line{width:190px;height:93px}.tape-caption{font-size:9px;letter-spacing:1.6px}.app-main .drop strong{font-size:19px;margin-top:4px}.app-main .drop small{font-size:13px}.drop-foot{flex-direction:row;font-size:10px}.share-heading h1{font-size:29px;margin-top:5px}.share-heading p{font-size:14px}.peer-card{padding:13px;flex-wrap:nowrap}.peer-card .status{font-size:10px;padding:6px}.peer-details small{font-size:10px}.bottom-controls{grid-template-columns:1fr 1fr;gap:12px;padding:13px;margin-top:16px}.bottom-button{grid-column:1/-1}.bottom-icon{width:30px;height:30px;font-size:17px}.bottom-item strong{font-size:12px}.settings-grid{grid-template-columns:1fr}.history-panel,.settings-panel{padding:16px}.history-panel .sectionhead{flex-direction:row;gap:10px}.history-panel h2{font-size:25px}.app-footer{padding:12px 14px;flex-direction:column}.share-controls .help-card{margin-top:0}}
 @media(max-width:360px){.peer-card{flex-wrap:wrap}.peer-card .status{margin-left:auto}.direct-label{font-size:9px}.subtle-label{font-size:9px}.drop-foot{flex-direction:column}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* Real QR pairing and an app viewport that fits standard desktop windows. */
+.pair-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pair-actions button{font-size:12px;padding:10px 6px;white-space:nowrap;gap:4px}
+.pair-qr-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.qr-dialog{width:min(92vw,550px);max-height:88dvh;overflow:auto;padding:20px;border-radius:18px;background:#12263b;color:#eaf4ff;border:1px solid #6383a4;box-shadow:0 24px 80px #000a}
+.qr-dialog::backdrop{background:#040c17bd;backdrop-filter:blur(4px)}
+.qr-dialog h2{font-size:25px;letter-spacing:-.6px;margin:5px 0}.qr-modal-head{display:flex;justify-content:space-between;gap:12px;align-items:start}
+.qr-description{color:#a4bcd3;font-size:14px;line-height:1.55;margin:12px 0}
+.qr-canvas-wrap{width:100%;display:grid;place-items:center;background:white;border-radius:12px;padding:9px;margin:12px 0}
+.qr-canvas-wrap canvas{display:block;max-width:100%;height:auto;image-rendering:pixelated}
+.qr-copy{width:100%;margin-top:8px}
+.scan-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.video-wrap{position:relative;display:grid;place-items:center;background:#060d19;border-radius:13px;overflow:hidden;min-height:150px;margin-top:10px}
+.video-wrap video{width:100%;max-height:300px;object-fit:contain}
+.scan-target{position:absolute;pointer-events:none;width:58%;aspect-ratio:1;border:2px dashed #8ce9e1;border-radius:10px;box-shadow:0 0 0 400px #07162922}
+.scan-review{border:1px solid #77c7bf75;border-radius:12px;background:#193e4b;padding:15px;margin:10px 0}
+.scan-review button{width:100%}
+@media(min-width:900px) and (min-height:620px){
+.app-shell{height:100dvh;min-height:0;overflow:hidden}
+.app-top{flex:none;height:63px}
+.app-main{min-height:0;overflow:hidden;display:flex;flex-direction:column;padding:18px 25px 13px}
+.app-main .view-panel:not([hidden]){flex:1;min-height:0}
+.share-panel{display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0}
+.share-grid{min-height:0;max-height:100%;gap:18px;align-items:stretch}
+.drop-panel{min-height:0;height:100%;padding:16px}
+.app-main .drop{min-height:0;flex:1;margin:13px 0;gap:2px}
+.cassette-orbit{height:min(32vh,190px)}
+.app-main .bubblezone{width:min(26vw,198px)}
+.orbit-line{width:min(31vw,265px);height:min(15vh,120px)}
+.app-main .drop strong{margin-top:5px}
+.share-controls{min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#35516b transparent;padding:8px 6px 6px 3px;gap:11px}
+.share-heading h1{font-size:clamp(26px,3.2vw,36px);margin:5px 0 6px}.share-heading p{font-size:14px}
+.peer-card{padding:11px;gap:8px}
+.choose-files{min-height:44px;padding:10px 14px!important}
+.pair-controls{padding:11px}.pair-controls p{margin:4px 0 8px}
+.help-card{padding:9px}
+.bottom-controls{flex:none;margin-top:12px;padding:10px 14px}.bottom-icon{height:34px;width:34px}
+.app-footer{flex:none;padding:9px 25px}
+.history-panel:not([hidden]){display:flex;flex-direction:column;overflow:hidden;min-height:0}
+.history-list{overflow:auto;min-height:0;flex:1;scrollbar-width:thin}
+.settings-panel:not([hidden]){overflow:auto;min-height:0;scrollbar-width:thin}
+}
+@media(max-width:390px){.pair-actions button{font-size:11px;gap:2px}.pair-actions button span{font-size:14px}.qr-dialog{padding:15px}.scan-actions{grid-template-columns:1fr}}

@@ -10,7 +10,7 @@
 
 [![Live app](https://img.shields.io/badge/OPEN%20CASSETTEDROP-0B1525?style=for-the-badge&logo=vercel&logoColor=9cefe4)](https://cassettedrop.vercel.app/)
 [![MIT License](https://img.shields.io/badge/LICENSE-MIT-9cefe4?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/BETA-0.1.3-f2cd87?style=for-the-badge)](https://cassettedrop.vercel.app/)
+[![Version](https://img.shields.io/badge/BETA-0.1.4-f2cd87?style=for-the-badge)](https://cassettedrop.vercel.app/)
 
 </div>
 
@@ -44,7 +44,7 @@ Actual CassetteDrop landing page.
 
 ## Start sharing
 
-Open the dedicated transfer workspace at https://cassettedrop.vercel.app/app/ on two devices. The public landing page at https://cassettedrop.vercel.app/ contains downloads and install instructions only. The dedicated app has Share, History and Settings tabs. The browser-backed launcher packages are unchanged because the stable /app/ route serves the current UI. On one, create an invite and privately share the generated link with the other. On the other device, generate an answer and return it to the original inviting device. Compare the matching pairing fingerprint before sending. Choose a file; the receiver explicitly accepts or declines. Save the file and check the verification status.
+Open the dedicated transfer workspace at https://cassettedrop.vercel.app/app/ on two devices. The public landing page at https://cassettedrop.vercel.app/ contains downloads and install instructions only. The dedicated app has Share, History and Settings tabs, QR-based pairing and a viewport-fit desktop layout. The browser-backed launcher packages are unchanged because the stable /app/ route serves the current UI. On the first device, Create invite, then Show QR or copy its link. On the second device, Scan QR, confirm import and Generate answer. Show its answer QR and scan/confirm it on the first device, then Connect. Copy/paste is always available when camera access, QR capacity or image scanning fails. QR encode/decode and optional compression run locally; no QR API or signaling server is used. Compare the matching pairing fingerprint before sending. Choose a file; the receiver explicitly accepts or declines. Save the file and check the verification status.
 
 The app does not upload your files to a file server. WebRTC's ordered, encrypted data channel handles transport. Pairing codes include temporary SDP/ICE information, so send them over a trusted channel, not publicly. Public STUN is used to attempt direct connectivity; no TURN relay, tracking, file storage, subscription or billing is configured. Same Wi-Fi is recommended. NAT/firewalls may prevent remote connections. Device names are user labels, not authenticated accounts.
 
@@ -66,4 +66,4 @@ No server dependencies: static HTML/CSS/JS deployed on Vercel Hobby, installable
 
 **Beta verification:** desktop/mobile layouts, source validation, launcher package hashes, and transfer protocol tests are checked separately. An in-process 16 MiB + 17-byte transfer using the actual file protocol passed byte-for-byte SHA-256 comparison, rejection, filename sanitization and cancellation; this is not an ICE/WebRTC network test. Cloud-browser networking can prevent ICE candidate collection; actual physical-device and remote-network compatibility need testing. This project does not claim a verified native Android or iOS file engine.
 
-MIT License. © 2026 Bhupendra Singh Gautam.
+MIT License. © 2026 Bhopendra Singh Gautam.
