@@ -5,6 +5,7 @@ import 'remember_enrollment.dart';
 import 'remembered_vault.dart';
 import 'remembered_reconnect.dart';
 import 'pairing_arbitration.dart';
+import 'connection_diagnostics.dart';
 import 'remembered_discovery.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -196,6 +197,25 @@ class TransferController extends ChangeNotifier {
   bool _foreground=true,_rememberDiscoveryDisabled=false,_rememberRequested=false,_futureAutoReceive=false,_peerRememberCapable=false,_rememberStarted=false,_rememberCommitAttempted=false,_resumeStarting=false,_quickAckComplete=false;
   String? _rememberInterface,_rememberedResumeId,_activeRememberedId;
   final _pairingArbitration=PairingArbitration();
+  final _diagnostics=ConnectionDiagnostics()..record(ConnectionStage.startup);
+  bool _manualDisconnect=false;
+  int _diagnosticConnectedEpoch=-1;
+  void _trace(ConnectionStage stage){if(!_disposed)_diagnostics.record(stage);}
+  DiagnosticConnectionState get _diagnosticState{
+    if(connected&&_trust.quickAuthenticated)return DiagnosticConnectionState.connected;
+    if(_resetDrains.isNotEmpty)return DiagnosticConnectionState.closing;
+    if(!_foreground)return DiagnosticConnectionState.background;
+    if(_manualDisconnect)return DiagnosticConnectionState.manualDisconnected;
+    if(quickToken!=null&&_lanHost?.isClaimed!=true)return DiagnosticConnectionState.waitingForScan;
+    if(pairing||connected||role!=null||_resumeStarting||_pairingArbitration.explicitBusy)return DiagnosticConnectionState.pairing;
+    if(_rememberReconnect.hostReady)return DiagnosticConnectionState.listening;
+    if(_rememberReconnect.running)return DiagnosticConnectionState.discovering;
+    return _remembered!=null?DiagnosticConnectionState.rememberedAvailable:DiagnosticConnectionState.idle;
+  }
+  String get connectionDiagnosticsStatus=>diagnosticStateLabel(_diagnosticState);
+  String copyableConnectionDiagnostics()=>_diagnostics.snapshot(current:_diagnosticState,platform:DiagnosticPlatform.windows,version:'0.1.7+8');
+  Future<void> disconnect()async{_manualDisconnect=true;_trace(ConnectionStage.explicitDisconnected);if(_remembered!=null)rememberStatus='Automatic reconnect paused. Reconnect manually or reopen CassetteDrop.';await reset(message:'Disconnected');}
+  Future<void> requestRememberedReconnect()async{if(!canRequestRememberedReconnect)return;_manualDisconnect=false;_trace(ConnectionStage.reconnectRequested);_emit();await reconnectRememberedDevice();}
   final Set<Future<void>> _resetDrains={};
   Future<void> _waitForResetDrain()async{while(_resetDrains.isNotEmpty){await Future.wait(_resetDrains.toList());}}
   String? _consumedQuickToken;
@@ -203,7 +223,7 @@ class TransferController extends ChangeNotifier {
   QuickInviteViewState quickInviteState(String token,DateTime expiry)=>quickInviteView(token:token,expiry:expiry,now:DateTime.now(),activeToken:quickToken,consumedToken:_consumedQuickToken,authenticated:_trust.quickAuthenticated,claimed:_lanHost?.isClaimed==true);
   Future<int?> beginExplicitPairing()async{
     if(!canStartExplicitPairing)return null;
-    final ticket=_pairingArbitration.beginExplicit();if(ticket==null)return null;
+    final ticket=_pairingArbitration.beginExplicit();if(ticket==null)return null;_manualDisconnect=false;_trace(ConnectionStage.explicitPairRequested);
     _rememberRetryTimer?.cancel();_rememberRetryTimer=null;
     // reset detaches and invalidates the prior epoch synchronously, then
     // awaits old discovery/lease cleanup before a fresh dialog or QR exists.
@@ -213,7 +233,7 @@ class TransferController extends ChangeNotifier {
   }
   void finishExplicitPairing(int ticket){
     if(!_pairingArbitration.explicitCurrent(ticket))return;
-    _pairingArbitration.finishExplicit(ticket);_emit();
+    _pairingArbitration.finishExplicit(ticket);_trace(ConnectionStage.explicitPairEnded);_emit();
     if(canReconnectRemembered)unawaited(()async{await _waitForResetDrain();if(canReconnectRemembered)await reconnectRememberedDevice();}());
   }
   String rememberStatus='';
@@ -223,7 +243,8 @@ class TransferController extends ChangeNotifier {
   bool get rememberedAutoReceive=>_remembered?.allowAutoReceive??false;
   bool get rememberedPairing=>_rememberedResumeId!=null||_resumeStarting;
   bool get rememberedDiscoveryRunning=>_rememberReconnect.running;
-  bool get canReconnectRemembered=>!_rememberDiscoveryDisabled&&_remembered!=null&&_foreground&&pairingSlotIdle(connected:connected,pairing:pairing,role:role,token:quickToken,starting:_resumeStarting,transferring:transfer!=null||pending!=null,explicitBusy:_pairingArbitration.explicitBusy);
+  bool get canReconnectRemembered=>!_manualDisconnect&&canRequestRememberedReconnect;
+  bool get canRequestRememberedReconnect=>!_rememberDiscoveryDisabled&&_remembered!=null&&_foreground&&pairingSlotIdle(connected:connected,pairing:pairing,role:role,token:quickToken,starting:_resumeStarting,transferring:transfer!=null||pending!=null,explicitBusy:_pairingArbitration.explicitBusy);
 
   bool pairing=false,connected=false,exportToDownloads=true,notifications=false;
   String status='Not connected',peer='',fingerprint='',detail='',deviceName=Platform.isAndroid?'Android':Platform.isWindows?'Windows PC':'My device';
@@ -239,8 +260,8 @@ class TransferController extends ChangeNotifier {
   bool get canTrust=>manualTrustTarget!=null;
   void _syncTrust(){
     _trust.updateIdentity(_epoch,sid:sid??'',peer:peer,proof:_actualProof,connected:connected,helloValidated:_helloValidated);
-    if(_trust.quickProofMismatch||(_trust.quickMode&&_trust.invalidated)){_trust.invalidate(_epoch);unawaited(reset(message:'Secure pairing fingerprint changed. Reconnect.'));return;}
-    if(_trust.quickAuthenticated){_resumeTimer?.cancel();_resumeTimer=null;_maybeStartRemember();}
+    if(_trust.quickProofMismatch||(_trust.quickMode&&_trust.invalidated)){_trace(ConnectionStage.proofRejected);_trust.invalidate(_epoch);unawaited(reset(message:'Secure pairing fingerprint changed. Reconnect.'));return;}
+    if(_trust.quickAuthenticated){if(_diagnosticConnectedEpoch!=_epoch){_diagnosticConnectedEpoch=_epoch;_trace(ConnectionStage.securePeerConnected);}_resumeTimer?.cancel();_resumeTimer=null;_maybeStartRemember();}
     if(_trust.quickMode&&connected&&pending==null&&transfer==null){
       status=_trust.quickAuthenticated?'Connected':'Finishing pairing…';
       detail=_trust.quickAuthenticated?(_trust.enabled?'Securely connected • auto-save on for this session.':'Securely connected • manual receive.'):'Finishing secure pairing…';
@@ -267,7 +288,7 @@ class TransferController extends ChangeNotifier {
       final x=jsonDecode(await f.readAsString());if(x is Map){if(x['deviceName'] is String)deviceName=x['deviceName'];
       if(x['items'] is List){for(final e in (x['items'] as List).take(30)){try{history.add(HistoryEntry.fromJson(Map<String,dynamic>.from(e as Map)));}catch(_){}}}}
     }}catch(_){} 
-    try{final record=await _rememberVault.load();if(_disposed){record?.erase();return;}_remembered=record;if(record!=null)rememberStatus='Remembered device ready.';}catch(_){rememberStatus='Secure remembered storage unavailable.';}
+    try{final record=await _rememberVault.load();if(_disposed){record?.erase();return;}_remembered=record;_trace(ConnectionStage.vaultReady);_trace(record!=null?ConnectionStage.rememberedRecordPresent:ConnectionStage.rememberedRecordAbsent);if(record!=null)rememberStatus='Remembered device ready.';}catch(_){_trace(ConnectionStage.vaultUnavailable);rememberStatus='Secure remembered storage unavailable.';}
     _emit();if(_remembered!=null&&_foreground)unawaited(reconnectRememberedDevice());
   }
   Future<void> _vaultTask(Future<void> Function() work){
@@ -337,7 +358,7 @@ class TransferController extends ChangeNotifier {
       if(!live())return;
       if(e.finished){
         final record=_preparedRemember;if(record==null)throw StateError('Remembered commit missing');
-        _remembered?.erase();_remembered=record;_activeRememberedId=record.id;_rememberDiscoveryDisabled=false;_preparedRemember=null;_rememberCommitAttempted=false;
+        _remembered?.erase();_remembered=record;_trace(ConnectionStage.rememberedRecordPresent);_activeRememberedId=record.id;_rememberDiscoveryDisabled=false;_preparedRemember=null;_rememberCommitAttempted=false;
         _rememberTimer?.cancel();_rememberTimer=null;_enrollment=null;e.close();
         rememberStatus='Device remembered in secure storage.';_emit();
       }
@@ -348,19 +369,19 @@ class TransferController extends ChangeNotifier {
     await _waitForResetDrain();
     final record=_remembered;if(record==null||!canReconnectRemembered||_disposed)return;
     final work=_pairingArbitration.rememberedGeneration;
-    bool liveWork()=>_pairingArbitration.rememberedAllowed(work)&&!_disposed&&_foreground&&identical(_remembered,record);
+    bool liveWork()=>_pairingArbitration.rememberedAllowed(work)&&!_disposed&&_foreground&&!_manualDisconnect&&!_rememberDiscoveryDisabled&&identical(_remembered,record);
     bool idle()=>liveWork()&&!_disposed&&_foreground&&identical(_remembered,record)&&canReconnectRemembered;
-    await _rememberReconnect.start(record:record,stillIdle:idle,status:(value){if(liveWork()){rememberStatus=value;_emit();}},createLease:(ip,remoteIp)async{
+    await _rememberReconnect.start(record:record,stillIdle:idle,stillAllowed:liveWork,trace:(stage){if(liveWork())_trace(stage);},status:(value){if(liveWork()){rememberStatus=value;_emit();}},createLease:(ip,remoteIp)async{
       if(!idle()||!sameLanSubnet(ip,remoteIp))throw StateError('Remembered device unavailable');
-      _resumeStarting=true;
+      _trace(ConnectionStage.rememberedLeaseRequested);_resumeStarting=true;
       try{
         await _createQuickInvite(ip,autoSave:record.allowAutoReceive,remember:false,futureAutoReceive:false,rememberedResume:record,rememberedWork:work);
         final token=quickToken,ep=_epoch,leaseHost=_lanHost;
         if(!liveWork()||_rememberedResumeId!=record.id||token==null||leaseHost==null)throw StateError('Remembered invitation unavailable');
-        return RememberedLease(token,()async{if(liveWork()&&_live(ep)&&identical(_lanHost,leaseHost)&&_rememberedResumeId==record.id&&!_quickAckComplete)await reset(message:'Remembered pairing stopped.',preserveDiscovery:true);},canReplace:()=>liveWork()&&_live(ep)&&_rememberedResumeId==record.id&&identical(_lanHost,leaseHost)&&!leaseHost.isClosed&&!leaseHost.isClaimed&&!_quickAckComplete&&!connected&&transfer==null&&pending==null);
+        _trace(ConnectionStage.rememberedLeaseCreated);return RememberedLease(token,()async{if(liveWork()&&_live(ep)&&identical(_lanHost,leaseHost)&&_rememberedResumeId==record.id&&!_quickAckComplete)await reset(message:'Remembered pairing stopped.',preserveDiscovery:true);},canReplace:()=>liveWork()&&_live(ep)&&_rememberedResumeId==record.id&&identical(_lanHost,leaseHost)&&!leaseHost.isClosed&&!leaseHost.isClaimed&&!_quickAckComplete&&!connected&&transfer==null&&pending==null);
       }finally{if(liveWork())_resumeStarting=false;}
     },joinLease:(token,ip)async{
-      if(!idle())return;_resumeStarting=true;
+      if(!idle())return;_trace(ConnectionStage.rememberedLeaseReceived);_resumeStarting=true;
       try{await _joinQuickInvite(token,ip,confirmed:true,autoSave:record.allowAutoReceive,remember:false,futureAutoReceive:false,rememberedResume:record,rememberedWork:work);}
       finally{if(liveWork())_resumeStarting=false;}
     });
@@ -368,7 +389,7 @@ class TransferController extends ChangeNotifier {
   void setForeground(bool foreground){
     if(_foreground==foreground)return;_foreground=foreground;
     if(!foreground){
-      _pairingArbitration.invalidateRemembered();
+      _trace(ConnectionStage.discoveryPaused);_pairingArbitration.invalidateRemembered();
       _rememberRetryTimer?.cancel();_rememberRetryTimer=null;
       unawaited(_rememberReconnect.stop());
       if(_resumeStarting||(_rememberedResumeId!=null&&!_quickAckComplete))unawaited(reset(message:'Remembered discovery paused.'));
@@ -378,7 +399,7 @@ class TransferController extends ChangeNotifier {
     _pairingArbitration.invalidateRemembered();_rememberDiscoveryDisabled=true;_rememberRetryTimer?.cancel();_rememberRetryTimer=null;_trust.disable();_abortRemember();
     if(_resumeStarting||(_rememberedResumeId!=null&&!_quickAckComplete))await reset(message:'Remembered reconnect canceled.');
     await _rememberReconnect.stop();
-    try{await _vaultTask(_rememberVault.forget);_remembered?.erase();_remembered=null;rememberStatus='Remembered device forgotten.';_emit();}
+    try{await _vaultTask(_rememberVault.forget);_remembered?.erase();_remembered=null;_trace(ConnectionStage.rememberedRecordAbsent);rememberStatus='Remembered device forgotten.';_emit();}
     catch(_){rememberStatus='Could not erase the secure remembered record. It is not safe to claim it is forgotten.';_emit();throw StateError('Secure storage could not erase this record.');}
   }
   void _persist(){final data=jsonEncode({'deviceName':localName,'items':history.map((e)=>e.toJson()).toList()});
@@ -395,11 +416,11 @@ class TransferController extends ChangeNotifier {
   void _record(ActiveTransfer t,String st,{String location='',String? privatePath}){
     history.insert(0,HistoryEntry(t.name,t.direction,peer.isEmpty?'Peer':peer,st,location,t.size,DateTime.now().millisecondsSinceEpoch,privatePath:privatePath));if(history.length>30)history.removeRange(30,history.length);_persist();}
   Future<void> reset({String message='Disconnected',bool preserveDiscovery=false,bool reconnectAfter=false})async{
-    final drain=Completer<void>();_resetDrains.add(drain.future);
+    final drain=Completer<void>();_resetDrains.add(drain.future);_trace(reconnectAfter?ConnectionStage.linkLost:preserveDiscovery?ConnectionStage.rememberedCleanup:ConnectionStage.resetRequested);
     try{
     _clearCassetteCompletion();_rememberRetryTimer?.cancel();_rememberRetryTimer=null;
     final priorRecord=_remembered;
-    final retry=shouldRetryRememberedLoss(requested:reconnectAfter,foreground:_foreground,enabled:!_rememberDiscoveryDisabled,rememberedId:priorRecord?.id,activeId:_rememberedResumeId??_activeRememberedId);
+    final retry=shouldRetryRememberedLoss(requested:reconnectAfter,foreground:_foreground,enabled:!_rememberDiscoveryDisabled&&!_manualDisconnect,rememberedId:priorRecord?.id,activeId:_rememberedResumeId??_activeRememberedId);
     if(!preserveDiscovery){_pairingArbitration.invalidateRemembered();_resumeStarting=false;}
     // Detach prior RTC state before stopping discovery callbacks that may reset it.
     _abortRemember();_resumeTimer?.cancel();_resumeTimer=null;_rememberRequested=false;_futureAutoReceive=false;_rememberStarted=false;_peerRememberCapable=false;_rememberInterface=null;_rememberedResumeId=null;_activeRememberedId=null;_quickAckComplete=false;
@@ -414,7 +435,7 @@ class TransferController extends ChangeNotifier {
     if(retry&&_live(resetEpoch)&&identical(_remembered,priorRecord)&&canReconnectRemembered){
       _rememberRetryTimer=Timer(const Duration(seconds:15),(){_rememberRetryTimer=null;if(_live(resetEpoch)&&identical(_remembered,priorRecord)&&canReconnectRemembered)unawaited(reconnectRememberedDevice());});
     }
-    }finally{_resetDrains.remove(drain.future);drain.complete();}
+    }finally{_resetDrains.remove(drain.future);drain.complete();_emit();}
   }
   Future<RTCPeerConnection> _newPeer(int ep,{bool localOnly=false})async{
     final p=await createPeerConnection({'iceServers':localOnly?[]:[{'urls':'stun:stun.l.google.com:19302'}]},{});
@@ -471,7 +492,7 @@ class TransferController extends ChangeNotifier {
     try{
       await (()async{
       if(!(await availableLanIpv4()).contains(localIpv4))throw StateError('This local LAN address is no longer available. Select the active Wi-Fi adapter.');
-      if(!_live(ep))return;
+      if(!_live(ep))return;_trace(ConnectionStage.localRouteReady);
       await _setRememberOptions(ep,localIpv4,remember:remember,futureAutoReceive:futureAutoReceive);if(!_live(ep))return;
       status='Creating local connection…';_emit();
       final p=await _newPeer(ep,localOnly:true);final init=RTCDataChannelInit()..ordered=true;
@@ -484,25 +505,26 @@ class TransferController extends ChangeNotifier {
       String? expectedQuickProof;
       final host=await LanPairingHost.start(localIpv4:localIpv4,offer:jsonEncode(offer.toJson()),onAnswer:(raw)async{
         if(!_live(ep,p)||connected)throw StateError('Quick pairing session ended.');
-        final answer=jsonPairCode(raw);if(answer.type!='answer'||answer.sid!=sid)throw StateError('Wrong quick pairing session.');
+        final answer=jsonPairCode(raw);if(answer.type!='answer'||answer.sid!=sid)throw StateError('Wrong quick pairing session.');_trace(ConnectionStage.invitationAuthenticated);
         expectedQuickProof=sdpFingerprintProof(offer.sdp,answer.sdp,strict:true);if(expectedQuickProof==null)throw StateError('Missing or invalid secure DTLS fingerprint.');
         pairing=true;status='Connecting…';_emit();
         await p.setRemoteDescription(RTCSessionDescription(answer.sdp,'answer'));if(!_live(ep,p))throw StateError('Pairing canceled.');
         await _calculateFingerprint(ep);if(!_live(ep,p))throw StateError('Pairing canceled.');pairing=false;_emit();
       },onError:(_){if(_live(ep,p))unawaited(reset(message:'Quick pair could not complete. Check same Wi-Fi and retry Quick Pair.',reconnectAfter:rememberedResume!=null));});
       if(!_live(ep,p)){await host.close();return;}
-      _lanHost=host;quickToken=host.token;quickExpiresAt=host.expiresAt;
+      _lanHost=host;quickToken=host.token;quickExpiresAt=host.expiresAt;_trace(ConnectionStage.invitationReady);
       pairing=false;status='Waiting for phone';detail=rememberedResume!=null?'Waiting for authenticated remembered peer.':'Scan the private quick-pair QR on Android. It expires automatically.';_emit();
       unawaited(host.done.then<void>((_){
         if(!_live(ep,p)||!identical(_lanHost,host))return;
         final usedToken=quickToken;_lanHost=null;quickToken=null;quickExpiresAt=null;
         if(host.completedSuccessfully&&expectedQuickProof!=null&&sid==offer.sid){
-          _consumedQuickToken=usedToken;_quickAckComplete=true;_trust.completeQuick(ep,offer.sid,expectedQuickProof!);_syncTrust();_emit();if(!_trust.quickAuthenticated&&_live(ep,p))_resumeTimer=Timer(const Duration(seconds:15),(){if(_live(ep,p)&&!_trust.quickAuthenticated)unawaited(reset(message:'Quick Pair connection timed out. Retry on the same Wi-Fi.',reconnectAfter:rememberedResume!=null));});
-        }else{unawaited(reset(message:'Quick pair did not finish securely. Create a new invite.',reconnectAfter:rememberedResume!=null));}
+          _consumedQuickToken=usedToken;_quickAckComplete=true;_trace(ConnectionStage.lanAcknowledged);_trust.completeQuick(ep,offer.sid,expectedQuickProof!);_syncTrust();_emit();if(!_trust.quickAuthenticated&&_live(ep,p))_resumeTimer=Timer(const Duration(seconds:15),(){if(_live(ep,p)&&!_trust.quickAuthenticated){_trace(ConnectionStage.pairingTimeout);unawaited(reset(message:'Quick Pair connection timed out. Retry on the same Wi-Fi.',reconnectAfter:rememberedResume!=null));}});
+        }else{_trace(ConnectionStage.invitationFailed);unawaited(reset(message:'Quick pair did not finish securely. Create a new invite.',reconnectAfter:rememberedResume!=null));}
       }).catchError((_){if(_live(ep,p)&&!connected)unawaited(reset(message:'Quick pair ended. Retry Quick Pair.',reconnectAfter:rememberedResume!=null));}));
       })().timeout(const Duration(seconds:20));
     }catch(e){
       if(!_live(ep))return;
+      _trace(e is TimeoutException?ConnectionStage.pairingTimeout:ConnectionStage.invitationFailed);
       final message=e is TimeoutException?'Quick pair timed out at $status Check the selected Wi-Fi adapter, then retry Quick Pair.':e.toString().replaceFirst('Bad state: ','');
       // reset increments the epoch before awaiting close. Any late connection
       // or LAN host from the timed-out attempt is closed by its epoch checks.
@@ -519,13 +541,13 @@ class TransferController extends ChangeNotifier {
     final invite=LanPairingClient.inspect(token);
     if(!sameLanSubnet(localIpv4,invite.host)||!(await availableLanIpv4()).contains(localIpv4))throw StateError('Windows and phone must use the same private /24 Wi-Fi network.');
     if(rememberedWork!=null&&!_pairingArbitration.rememberedAllowed(rememberedWork))throw StateError('Remembered attempt canceled.');
-    final clearing=reset(message:'',preserveDiscovery:rememberedResume!=null);final ep=_epoch;await clearing;if(!_live(ep))return;_trust.beginQuick(ep,autoSave:autoSave);_rememberedResumeId=rememberedResume?.id;pairing=true;status='Connecting to Windows…';_emit();
+    final clearing=reset(message:'',preserveDiscovery:rememberedResume!=null);final ep=_epoch;await clearing;if(!_live(ep))return;_trace(ConnectionStage.localRouteReady);_trust.beginQuick(ep,autoSave:autoSave);_rememberedResumeId=rememberedResume?.id;pairing=true;status='Connecting to Windows…';_emit();
     String? expectedQuickProof;
     try{
       await _setRememberOptions(ep,localIpv4,remember:remember,futureAutoReceive:futureAutoReceive);if(!_live(ep))return;
       await LanPairingClient.exchange(token,(raw)async{
         if(!_live(ep))throw StateError('Quick pairing canceled.');
-        final offer=jsonPairCode(raw);if(offer.type!='offer')throw StateError('Invalid quick-pair offer.');
+        final offer=jsonPairCode(raw);if(offer.type!='offer')throw StateError('Invalid quick-pair offer.');_trace(ConnectionStage.invitationAuthenticated);
         role='answer';sid=offer.sid;
         final p=await _newPeer(ep,localOnly:true);
         await p.setRemoteDescription(RTCSessionDescription(offer.sdp,'offer'));
@@ -536,16 +558,16 @@ class TransferController extends ChangeNotifier {
       },localIpv4:localIpv4,confirmed:true);
       if(!_live(ep))return;
       if(expectedQuickProof==null||sid==null)throw StateError('Secure pairing did not produce a fingerprint.');
-      _quickAckComplete=true;_trust.completeQuick(ep,sid!,expectedQuickProof!);pairing=false;status=connected?'Finishing pairing…':'Connecting…';detail='Finishing secure pairing…';_syncTrust();_emit();await _calculateFingerprint(ep);
-      if(!_trust.quickAuthenticated&&_live(ep))_resumeTimer=Timer(const Duration(seconds:15),(){if(_live(ep)&&!_trust.quickAuthenticated)unawaited(reset(message:'Quick Pair connection timed out. Retry on the same Wi-Fi.',reconnectAfter:rememberedResume!=null));});
-    }catch(e){if(_live(ep))await reset(message:e is LanPairingException?e.message:'Quick Pair connection failed. Retry with a new QR on the same Wi-Fi.',reconnectAfter:rememberedResume!=null);}
+      _quickAckComplete=true;_trace(ConnectionStage.lanAcknowledged);_trust.completeQuick(ep,sid!,expectedQuickProof!);pairing=false;status=connected?'Finishing pairing…':'Connecting…';detail='Finishing secure pairing…';_syncTrust();_emit();await _calculateFingerprint(ep);
+      if(!_trust.quickAuthenticated&&_live(ep))_resumeTimer=Timer(const Duration(seconds:15),(){if(_live(ep)&&!_trust.quickAuthenticated){_trace(ConnectionStage.pairingTimeout);unawaited(reset(message:'Quick Pair connection timed out. Retry on the same Wi-Fi.',reconnectAfter:rememberedResume!=null));}});
+    }catch(e){if(_live(ep)){_trace(ConnectionStage.invitationFailed);await reset(message:e is LanPairingException?e.message:'Quick Pair connection failed. Retry with a new QR on the same Wi-Fi.',reconnectAfter:rememberedResume!=null);}}
   }
   void _bind(RTCDataChannel ch,int ep){if(!_live(ep))return;_dc=ch;ch.bufferedAmountLowThreshold=windowSize~/2;
     ch.onDataChannelState=(s){if(!_live(ep)||!identical(_dc,ch))return;if(s==RTCDataChannelState.RTCDataChannelOpen)unawaited(_opened(ch,ep));if(s==RTCDataChannelState.RTCDataChannelClosed)unawaited(reset(message:'Peer disconnected.',reconnectAfter:true));};
     ch.onMessage=(m){if(!_live(ep)||!identical(_dc,ch))return;_messages=_messages.then((_)async{if(_live(ep)&&identical(_dc,ch))await _onMessage(m,ep);}).catchError((Object e,StackTrace st)async{if(_live(ep)){try{await _ctl({'t':'cancel','reason':'Transfer protocol error'});}catch(_){}await _abort('Transfer failed: $e');}});};
     if(ch.state==RTCDataChannelState.RTCDataChannelOpen)unawaited(_opened(ch,ep));
   }
-  Future<void> _opened(RTCDataChannel ch,int ep)async{if(!_live(ep)||!identical(_dc,ch)||_helloSent)return;_helloSent=true;connected=true;status=_trust.quickMode?'Finishing pairing…':'Connected';pairing=false;detail=_trust.quickMode?'Finishing secure pairing…':'Connected. Compare fingerprints only if enabling manual auto-save.';_syncTrust();_emit();try{await _ctl({'t':'hello','name':localName,'sid':sid,'capabilities':[rememberedCapability]});await _calculateFingerprint(ep);}catch(e){if(_live(ep))await reset(message:e.toString());}}
+  Future<void> _opened(RTCDataChannel ch,int ep)async{if(!_live(ep)||!identical(_dc,ch)||_helloSent)return;_helloSent=true;connected=true;_trace(ConnectionStage.dtlsChannelOpen);status=_trust.quickMode?'Finishing pairing…':'Connected';pairing=false;detail=_trust.quickMode?'Finishing secure pairing…':'Connected. Compare fingerprints only if enabling manual auto-save.';_syncTrust();_emit();try{await _ctl({'t':'hello','name':localName,'sid':sid,'capabilities':[rememberedCapability]});await _calculateFingerprint(ep);}catch(e){if(_live(ep))await reset(message:e.toString());}}
   Future<void> _calculateFingerprint(int ep)async{
     final p=_pc;if(p==null)return;final a=await p.getLocalDescription(),b=await p.getRemoteDescription();if(!_live(ep,p))return;
     if(a?.sdp==null||b?.sdp==null)return;
@@ -647,11 +669,11 @@ class TransferController extends ChangeNotifier {
     if(m['t']=='hello'){
       final value=m['name'];
       if(m['sid']!=sid||sid==null||value is! String||value.trim().isEmpty||value.runes.length>50||RegExp(r'[\x00-\x1f\x7f]').hasMatch(value)){
-        _trust.invalidate(ep);_helloValidated=false;await reset(message:'Malformed peer identity. Pair again.');return;
+        _trace(ConnectionStage.proofRejected);_trust.invalidate(ep);_helloValidated=false;await reset(message:'Malformed peer identity. Pair again.');return;
       }
       final remote=value.trim();
-      if(_helloValidated&&peer!=remote){_trust.invalidate(ep);_helloValidated=false;await reset(message:'Peer identity changed. Pair again.');return;}
-      peer=remote;_helloValidated=true;final capabilities=m['capabilities'];_peerRememberCapable=capabilities is List&&capabilities.length<=8&&capabilities.contains(rememberedCapability);detail=_trust.quickMode?'Finishing secure pairing…':'Connected to '+peer+'.';_syncTrust();_emit();await _calculateFingerprint(ep);return;
+      if(_helloValidated&&peer!=remote){_trace(ConnectionStage.proofRejected);_trust.invalidate(ep);_helloValidated=false;await reset(message:'Peer identity changed. Pair again.');return;}
+      peer=remote;if(!_helloValidated)_trace(ConnectionStage.peerHelloValidated);_helloValidated=true;final capabilities=m['capabilities'];_peerRememberCapable=capabilities is List&&capabilities.length<=8&&capabilities.contains(rememberedCapability);detail=_trust.quickMode?'Finishing secure pairing…':'Connected to '+peer+'.';_syncTrust();_emit();await _calculateFingerprint(ep);return;
     }
     if(peer.isEmpty||!_helloValidated)throw StateError('Missing peer identity.');
     if(m['t']==rememberedCapability){

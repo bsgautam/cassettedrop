@@ -11,6 +11,8 @@ import 'lan_pairing.dart';
 
 const rememberedDiscoveryPort = 43872;
 const _deadline = Duration(seconds: 8);
+const _queryInterval = Duration(milliseconds: 2500);
+const _maxQueryAttempts = 4; // matches the host's four queries per peer per 10s
 const _authenticatedDeadline = Duration(seconds:25);
 const _leaseDeadline = Duration(seconds:23);
 const _challengeLife = Duration(seconds: 4);
@@ -246,6 +248,7 @@ class RememberedDiscoveryClient {
   final _result=Completer<String>();
   StreamSubscription<RawSocketEvent>? _sub;
   Timer? _timer;
+  Timer? _queryTimer;
   List<String>? _transcript;
   RememberedDiscoveryClient._(this._socket,this.localIpv4,this._root,this._fixture);
   static Future<RememberedDiscoveryClient> start({required String localIpv4,required List<int> root})=>_start(localIpv4,root,false,null);
@@ -258,8 +261,19 @@ class RememberedDiscoveryClient {
   }
   Future<String> get result=>_result.future;
   void _listen(String target){
-    final q=_random(),source=[q,localIpv4,'${_socket.port}'];
+    // A receiver may open later or the first broadcast may be lost. Fresh
+    // query nonces (never replaying a nonce) preserve the host's replay cache.
+    // Only the latest outstanding query is eligible; stop on authentication.
+    String? q;
+    var attempts=0;
     List<String>? t;
+    void query(){
+      if(_closed||t!=null||attempts>=_maxQueryAttempts)return;
+      final nonce=_random();q=nonce;attempts++;
+      final source=[nonce,localIpv4,'${_socket.port}'];
+      try{_send(_socket,['q',nonce,_mac(_root,'query',source)],target,rememberedDiscoveryPort);}
+      catch(_){ /* a transient pre-auth send failure uses the same bounded retry window */ }
+    }
     bool decoding=false;
     _socket.broadcastEnabled=true;
     _sub=_socket.listen((event){
@@ -268,14 +282,14 @@ class RememberedDiscoveryClient {
         final d=next!;
         final ip=d.address.address;
         if(d.port!=rememberedDiscoveryPort||!_neighbor(localIpv4,ip,fixture:_fixture))continue;
-        final a=_parse(d);if(a==null||a[2]!=q)continue;
+        final a=_parse(d);final current=q;if(a==null||current==null||a[2]!=current)continue;
         if(a[1]=='c'&&a.length==5&&t==null&&_valid64(a[3],32)){
-          final candidate=[q,a[3],localIpv4,'${_socket.port}',ip,'$rememberedDiscoveryPort'];
+          final candidate=[current,a[3],localIpv4,'${_socket.port}',ip,'$rememberedDiscoveryPort'];
           if(!_check(_root,'challenge',candidate,a[4]))continue;
-          t=candidate;_transcript=candidate;
+          t=candidate;_transcript=candidate;_queryTimer?.cancel();
           _timer?.cancel();
           _timer=Timer(_authenticatedDeadline,()=>unawaited(cancel()));
-          try{_send(_socket,['p',q,a[3],_mac(_root,'proof',candidate)],ip,d.port);}catch(_){unawaited(cancel());}
+          try{_send(_socket,['p',current,a[3],_mac(_root,'proof',candidate)],ip,d.port);}catch(_){unawaited(cancel());}
         } else if(a[1]=='t'&&a.length==7&&t!=null&&!decoding&&t![4]==ip&&t![1]==a[3]&&_valid64(a[4],12)&&_valid64(a[5],90)&&_valid64(a[6],16)){
           decoding=true;
           unawaited(() async {
@@ -291,12 +305,13 @@ class RememberedDiscoveryClient {
           }());
         }
       }
-    },onError:(_){unawaited(cancel());});
+    },onError:(_){if(t!=null)unawaited(cancel());});
     _timer=Timer(_deadline,()=>unawaited(cancel()));
-    try{_send(_socket,['q',q,_mac(_root,'query',source)],target,rememberedDiscoveryPort);}catch(_){unawaited(cancel());}
+    query();
+    _queryTimer=Timer.periodic(_queryInterval,(timer){query();if(attempts>=_maxQueryAttempts)timer.cancel();});
   }
   Future<void> _finish() async {
-    if(_closed)return;_closed=true;_timer?.cancel();_socket.close();_root.fillRange(0,_root.length,0);await _sub?.cancel();
+    if(_closed)return;_closed=true;_timer?.cancel();_queryTimer?.cancel();_socket.close();_root.fillRange(0,_root.length,0);await _sub?.cancel();
   }
   Future<void> cancel() async {
     if(!_result.isCompleted){

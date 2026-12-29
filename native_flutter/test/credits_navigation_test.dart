@@ -18,7 +18,7 @@ void main(){
     await tester.tap(find.text('Credits'));await tester.pumpAndSettle();
     expect(tester.takeException(),isNull,reason:'Credits layout');
     expect(find.text('Credits & About').hitTestable(),findsOneWidget);
-    expect(find.text('Version 0.1.4 • Native Android'),findsOneWidget);
+    expect(find.text('Version 0.1.5 • Native Android'),findsOneWidget);
     expect(find.text('© 2026 Bhopendra Singh Gautam'),findsOneWidget);
     expect(find.text('Choose files'),findsNothing);
     await tester.tap(find.text('Settings'));await tester.pumpAndSettle();

@@ -34,7 +34,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   int tab=0;
   bool _animationForeground=true;
   final _updateBannerKey=GlobalKey();
-  Widget _updateBanner()=>widget.desktopPreview==null&&Platform.isWindows?UpdateBanner(key:_updateBannerKey,installedVersion:'0.1.6',busy:controller.pairing||controller.transfer!=null||controller.pending!=null||_quickStarting||(controller.rememberedPairing&&!controller.connected)):const SizedBox.shrink();
+  Widget _updateBanner()=>widget.desktopPreview==null&&Platform.isWindows?UpdateBanner(key:_updateBannerKey,installedVersion:'0.1.7',busy:controller.pairing||controller.transfer!=null||controller.pending!=null||_quickStarting||(controller.rememberedPairing&&!controller.connected)):const SizedBox.shrink();
   bool _quickStarting=false;
   int _quickAttempt=0;
   String? _quickFailure;
@@ -98,7 +98,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
   Future<void> _cancelQuick()async{
     ++_quickAttempt;
     if(mounted)setState((){_quickStarting=false;_quickFailure=null;});
-    await _run(controller.reset);
+    await _run(controller.disconnect);
   }
   Future<void> _showQuickQR()async{
     if(controller.rememberedPairing)return;
@@ -199,9 +199,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver{
           if(_quickStarting)Padding(padding:const EdgeInsets.only(top:6),child:Semantics(liveRegion:true,child:Text(controller.pairing?controller.status:'Preparing the selected LAN address…',style:const TextStyle(color:teal,fontSize:12)))),
           if(quickNotice!=null&&!_quickStarting)Padding(padding:const EdgeInsets.only(top:8),child:Semantics(liveRegion:true,child:Text(quickNotice,style:TextStyle(color:_quickFailure!=null?Colors.orangeAccent:teal,fontSize:13)))),
         ],
-        if(!_quickStarting&&(controller.role!=null||controller.connected||controller.rememberedPairing))TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.reset),child:Text(controller.connected?'Disconnect':'Cancel pairing')),
+        if(!_quickStarting&&(controller.role!=null||controller.connected||controller.rememberedPairing||controller.rememberedDiscoveryRunning))TextButton(onPressed:t?.finalizing==true?null:()=>_run(controller.disconnect),child:Text(controller.connected?'Disconnect':controller.rememberedDiscoveryRunning?'Cancel reconnect':'Cancel pairing')),
         ..._trustControls(),
-        if(controller.connected&&controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:4),child:Text(controller.rememberStatus,style:const TextStyle(color:Colors.white60,fontSize:12))),
+        if(controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:4),child:Text(controller.rememberStatus,style:const TextStyle(color:Colors.white60,fontSize:12))),
       ])),
       if(pending!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('INCOMING FILE',style:TextStyle(color:teal,fontWeight:FontWeight.bold)),const SizedBox(height:8),Text(pending.name,style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(sizeText(pending.size)+' • From '+controller.peer),const SizedBox(height:12),Wrap(spacing:8,children:[FilledButton(onPressed:()=>_run(controller.accept),child:const Text('Accept & save')),OutlinedButton(onPressed:()=>_run(controller.reject),child:const Text('Reject'))])])),
       if(t!=null)panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(t.finalizing?'SAVING VERIFIED FILE':t.direction=='send'?'SENDING':'RECEIVING',style:const TextStyle(color:teal)),Text(t.name,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:9),LinearProgressIndicator(value:t.progress),const SizedBox(height:8),Text(sizeText(t.done)+' / '+sizeText(t.size)+' • '+t.speed),TextButton.icon(onPressed:t.finalizing?null:()=>_run(controller.cancel),icon:const Icon(Icons.close),label:Text(t.finalizing?'Saving…':'Cancel transfer'))])),
@@ -268,14 +268,16 @@ SOFTWARE.
     panel(child:Column(children:[
       Image.asset('assets/cassette-logo.png',width:72,height:72),const SizedBox(height:12),
       const Text('CassetteDrop',style:TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
-      const Text('Version 0.1.6 • Native Windows',style:TextStyle(color:Colors.white60)),
+      const Text('Version 0.1.7 • Native Windows',style:TextStyle(color:Colors.white60)),
       const SizedBox(height:8),const Text('© 2026 Bhopendra Singh Gautam',textAlign:TextAlign.center),
+      const Text('Encrypted device-to-device transfers',textAlign:TextAlign.center,style:TextStyle(fontWeight:FontWeight.w700,color:teal)),
+      const Text('Transferred files are not uploaded to CassetteDrop servers.',textAlign:TextAlign.center),
       const Text('Open-source project • MIT license',style:TextStyle(color:teal)),
       _creditLink('Website','https://cassettedrop.vercel.app/'),
       _creditLink('Source code','https://github.com/bsgautam/cassettedrop'),
     ])),
     panel(child:const Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('CONNECTION & FILE LIMITS',style:TextStyle(color:teal)),SizedBox(height:8),Text('Files travel directly over an encrypted WebRTC data channel. Each file is checked with a SHA-256 integrity chain before saving. Native preview limit: 2 GiB per file. No server stores files. Quick Pair grants auto-save only to the verified peer for this session. Auto-save is capped at 4 GiB and 64 files per session, then review is required.')])),
-    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:const Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.6',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:const Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:const Text('Third-party notices'))])),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('LICENSES',style:TextStyle(color:teal)),TextButton(onPressed:_showMitLicense,child:const Text('CassetteDrop MIT license')),TextButton(onPressed:()=>showLicensePage(context:context,applicationName:'CassetteDrop',applicationVersion:'0.1.7',applicationLegalese:'Copyright (c) 2026 Bhopendra Singh Gautam'),child:const Text('Open-source licenses')),TextButton(onPressed:_showNotices,child:const Text('Third-party notices'))])),
     const Text('Direct peer-to-peer design • Keep both apps open and on the same Wi-Fi for Quick Pair. No relay or file server is used.',style:TextStyle(color:Colors.white60,fontSize:12)),
   ]);
   Widget _settings()=>ListView(padding:const EdgeInsets.all(16),children:[
@@ -286,6 +288,12 @@ SOFTWARE.
       if(Platform.isAndroid)SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Transfer notifications'),subtitle:const Text('Privacy-safe incoming and complete alerts. Permission is requested only when enabled.'),value:controller.notifications,onChanged:(v)=>_run(()=>controller.setNotifications(v))),
     ])),
     panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Text('CONNECTION DIAGNOSTICS',style:TextStyle(color:teal)),const SizedBox(height:8),
+      Text(controller.connectionDiagnosticsStatus,style:const TextStyle(fontWeight:FontWeight.w600)),
+      const Text('Local session stages only. No device names, IPs, pairing codes, file names or secrets. Nothing is sent automatically.',style:TextStyle(color:Colors.white60,fontSize:12)),
+      const SizedBox(height:8),OutlinedButton.icon(onPressed:()async{await Clipboard.setData(ClipboardData(text:controller.copyableConnectionDiagnostics()));if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Connection diagnostics copied')));},icon:const Icon(Icons.copy),label:const Text('Copy connection diagnostics')),
+    ])),
+    panel(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Text('REMEMBERED DEVICE',style:TextStyle(color:teal)),
       const SizedBox(height:8),
       Text(controller.rememberedPeerName??'No remembered device'),
@@ -293,7 +301,7 @@ SOFTWARE.
       if(controller.rememberStatus.isNotEmpty)Padding(padding:const EdgeInsets.only(top:6),child:Text(controller.rememberStatus,style:const TextStyle(color:Colors.white60,fontSize:12))),
       const SizedBox(height:8),
       if(controller.rememberedPeerName!=null)Wrap(spacing:8,runSpacing:6,children:[
-        OutlinedButton(onPressed:controller.canReconnectRemembered&&!controller.rememberedDiscoveryRunning?()=>_run(controller.reconnectRememberedDevice):null,child:const Text('Reconnect remembered device')),
+        OutlinedButton(onPressed:controller.canRequestRememberedReconnect&&!controller.rememberedDiscoveryRunning?()=>_run(controller.requestRememberedReconnect):null,child:const Text('Reconnect remembered device')),
         TextButton(onPressed:()async{final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Forget remembered device?'),content:const Text('Revokes future automatic discovery and receive permission. Current files are not deleted.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Forget'))]));if(yes==true)await _run(controller.forgetRememberedDevice);},child:const Text('Forget device')),
       ]),
     ])),

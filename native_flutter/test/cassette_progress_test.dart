@@ -5,7 +5,7 @@ import '../lib/transfer.dart';
 import '../lib/remembered_reconnect.dart';
 
 void main(){
-  test('remembered retries become low frequency after three misses',(){expect(rememberedRetryDelay(1),const Duration(seconds:12));expect(rememberedRetryDelay(3),const Duration(seconds:45));expect(rememberedRetryDelay(30),const Duration(seconds:45));});
+  test('remembered retries are quick initially and bounded at low frequency',(){expect(rememberedRetryDelay(1),const Duration(seconds:2));expect(rememberedRetryDelay(2),const Duration(seconds:5));expect(rememberedRetryDelay(3),const Duration(seconds:10));expect(rememberedRetryDelay(5),const Duration(seconds:45));expect(rememberedRetryDelay(30),const Duration(seconds:45));});
   test('unexpected loss retries only the matching remembered peer, never explicit disconnect',(){
     expect(shouldRetryRememberedLoss(requested:true,foreground:true,enabled:true,rememberedId:'known',activeId:'known'),true);
     expect(shouldRetryRememberedLoss(requested:false,foreground:true,enabled:true,rememberedId:'known',activeId:'known'),false);
