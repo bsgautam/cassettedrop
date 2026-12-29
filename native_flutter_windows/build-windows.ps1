@@ -231,6 +231,12 @@ try {
   if(!(Test-Path $probeScript)){throw 'Native WebRTC probe source missing'}
   & $probeScript -ProjectDirectory $ProjectDirectory -OutputPath $probeResult
   if(!(Test-Path $probeResult)){throw 'Native WebRTC probe result missing'}
+  $probe=Get-Content -LiteralPath $probeResult -Raw | ConvertFrom-Json
+  $explicit=$probe.explicitDataOnlyOffer
+  if($explicit.nativeOfferShape.mLineCount -ne 1 -or $explicit.nativeOfferShape.media[0].media -ne 'application' -or $explicit.validatorOutcome -ne 'accepted' -or $explicit.quickPairTokenCreated -ne $true){throw 'Actual native data-only offer did not pass strict LAN validation and token creation'}
+  if($explicit.nativeDefaultAnswerShape.mLineCount -ne 1 -or $explicit.nativeDefaultAnswerShape.media[0].media -ne 'application' -or $explicit.localDataChannelBytesVerified -ne $true){throw 'Actual native default-answer compatibility/data-channel fixture failed'}
+  if($probe.productionQuickPair.quickPairTokenCreated -ne $true -or $probe.productionQuickPair.closed -ne $true){throw 'Actual production Quick Pair token generation/cleanup failed'}
+  Write-Host 'PASS actual native data-only offer, strict LAN token, default-answer compatibility, local bytes and production controller'
   $appSo=Join-Path $ProjectDirectory 'build\windows\x64\runner\Release\data\app.so'
   if(!(Test-Path $appSo)){throw 'Native probe compiled app missing'}
   $probeHash=(Get-FileHash $appSo -Algorithm SHA256).Hash
