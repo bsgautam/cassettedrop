@@ -42,7 +42,7 @@ class _VisualFixtureState extends State<_VisualFixture>{
     final waiting=File('${widget.readyPath}.waiting'),go=File('${widget.readyPath}.go'),stage=File('${widget.readyPath}.stage');
     await waiting.writeAsString('MINI_VISUAL_FIXTURE_WAITING',flush:true);
     final clock=Stopwatch()..start();
-    while(!await go.exists()&&clock.elapsed< const Duration(seconds:20)){await Future<void>.delayed(const Duration(milliseconds:100));if(!mounted)exit(4);}
+    while(!await go.exists()&&clock.elapsed< const Duration(seconds:60)){await Future<void>.delayed(const Duration(milliseconds:100));if(!mounted)exit(4);}
     if(!await go.exists()){await stage.writeAsString('harness_foreground_timeout',flush:true);exit(5);}
     await stage.writeAsString('go_seen',flush:true);
     await stage.writeAsString('native_enter_requested',flush:true);

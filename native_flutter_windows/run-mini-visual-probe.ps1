@@ -18,7 +18,6 @@ try{
  $exe=Join-Path $ProjectDirectory 'build\windows\x64\runner\Release\CassetteDrop.exe'
  if(!(Test-Path -LiteralPath $exe)){throw 'Mini fixture executable missing'}
  $env:CASSETTEDROP_MINI_VISUAL_READY=$ready
- $proc=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
  Add-Type -AssemblyName System.Windows.Forms
  Add-Type -AssemblyName System.Drawing
  Add-Type -TypeDefinition @'
@@ -60,19 +59,40 @@ public static class MiniVisualNative{
 '@
  $oldDpi=[MiniVisualNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
  try{
+  # Compile/load C# PInvoke and WinForms BEFORE Dart's bounded handshake starts.
+  function SafeVisualStage {
+    $label='unknown'
+    try{if(Test-Path -LiteralPath $stage){$candidate=(Get-Content -LiteralPath $stage -Raw).Trim();if($candidate -match '^[a-z_]{1,60}$'){$label=$candidate}}}catch{}
+    return $label
+  }
+  function ReportNormalReadiness {
+    $marker=Test-Path -LiteralPath $waiting
+    $label=SafeVisualStage
+    $owned=$false;$visible=$false;$iconic=$false;$foreground=$false
+    if($hwnd -ne [IntPtr]::Zero){
+      $pidValue=[uint32]0
+      [MiniVisualNative]::GetWindowThreadProcessId($hwnd,[ref]$pidValue)|Out-Null
+      $owned=$pidValue -eq $proc.Id
+      if($owned){$visible=[MiniVisualNative]::IsWindowVisible($hwnd);$iconic=[MiniVisualNative]::IsIconic($hwnd);$foreground=[MiniVisualNative]::GetForegroundWindow() -eq $hwnd}
+    }
+    Write-Host "Mini normal readiness: stage=$label waiting=$marker owned=$owned visible=$visible iconic=$iconic foreground=$foreground"
+  }
+  $proc=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
   # The first Dart post-frame callback may precede runner Show(). Handshake:
   # wait for both a real rendered fixture frame and its *visible* owned HWND,
   # arrange test-only foreground, then allow Dart to call normal production enter.
   $deadline=[Diagnostics.Stopwatch]::StartNew()
   $hwnd=[IntPtr]::Zero
-  while($deadline.ElapsedMilliseconds -lt 15000){
+  $lastNormalReport=-5000
+  while($deadline.ElapsedMilliseconds -lt 45000){
     $proc.Refresh()
-    if($proc.HasExited){throw "Mini fixture terminated before normal window readiness: $($proc.ExitCode)"}
+    if($proc.HasExited){ReportNormalReadiness;throw "Mini fixture terminated before normal window readiness: exit $($proc.ExitCode), stage $(SafeVisualStage)"}
     $hwnd=$proc.MainWindowHandle
     if((Test-Path -LiteralPath $waiting) -and $hwnd -ne [IntPtr]::Zero -and [MiniVisualNative]::IsWindowVisible($hwnd) -and ![MiniVisualNative]::IsIconic($hwnd)){break}
+    if($deadline.ElapsedMilliseconds-$lastNormalReport -ge 5000){ReportNormalReadiness;$lastNormalReport=$deadline.ElapsedMilliseconds}
     Start-Sleep -Milliseconds 100
   }
-  if(!(Test-Path -LiteralPath $waiting) -or $hwnd -eq [IntPtr]::Zero -or ![MiniVisualNative]::IsWindowVisible($hwnd) -or [MiniVisualNative]::IsIconic($hwnd)){throw 'Review fixture normal visible HWND did not become ready'}
+  if(!(Test-Path -LiteralPath $waiting) -or $hwnd -eq [IntPtr]::Zero -or ![MiniVisualNative]::IsWindowVisible($hwnd) -or [MiniVisualNative]::IsIconic($hwnd)){ReportNormalReadiness;throw 'Review fixture normal visible HWND did not become ready'}
   $owner=[uint32]0
   [MiniVisualNative]::GetWindowThreadProcessId($hwnd,[ref]$owner)|Out-Null
   if($owner -ne $proc.Id){throw 'Refuse foreground of HWND not owned by review fixture'}
@@ -87,11 +107,6 @@ public static class MiniVisualNative{
   }
   if([MiniVisualNative]::GetForegroundWindow() -ne $hwnd){throw 'Review HWND is not foreground before native enter'}
   Write-Host 'PASS actual owned normal Flutter HWND visible, title and foreground ready'
-  function SafeVisualStage {
-    $label='unknown'
-    try{if(Test-Path -LiteralPath $stage){$candidate=(Get-Content -LiteralPath $stage -Raw).Trim();if($candidate -match '^[a-z_]{1,60}$'){$label=$candidate}}}catch{}
-    return $label
-  }
   function ReportVisualStage {
     $label=SafeVisualStage
     $native=@()
