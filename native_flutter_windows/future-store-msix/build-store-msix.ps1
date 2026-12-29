@@ -20,6 +20,42 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 
+# Invoke only already-validated local native executables. Avoid the automatic
+# LASTEXITCODE variable and early-terminated native output pipelines, which
+# can be unset under StrictMode. ArgumentList preserves spaces without shell
+# interpolation. Await both streams to avoid pipe-buffer deadlock.
+function Invoke-ReviewedNative([string]$Executable,[string[]]$Arguments,[int]$TimeoutMilliseconds) {
+  if (!(Test-Path -LiteralPath $Executable -PathType Leaf) -or $TimeoutMilliseconds -le 0) {
+    throw 'Reviewed local native executable unavailable.'
+  }
+  $psi=[Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName=$Executable
+  $psi.UseShellExecute=$false
+  $psi.RedirectStandardOutput=$true
+  $psi.RedirectStandardError=$true
+  $psi.CreateNoWindow=$true
+  foreach($argument in $Arguments){[void]$psi.ArgumentList.Add($argument)}
+  $process=[Diagnostics.Process]::new()
+  $process.StartInfo=$psi
+  try {
+    if (!$process.Start()){throw 'Reviewed native process did not start.'}
+    $stdout=$process.StandardOutput.ReadToEndAsync()
+    $stderr=$process.StandardError.ReadToEndAsync()
+    if (!$process.WaitForExit($TimeoutMilliseconds)) {
+      try {$process.Kill($true)} catch {if (!$process.HasExited){throw}}
+      if (!$process.WaitForExit(5000)){throw 'Timed-out native process did not terminate.'}
+      throw 'Reviewed native process timed out.'
+    }
+    # A real exited process yields authoritative ExitCode. Missing stream
+    # completion is also a failure, never a successful exit assumption.
+    if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr),5000)) {
+      throw 'Native process output pipes did not close.'
+    }
+    return @{ExitCode=$process.ExitCode;Stdout=$stdout.GetAwaiter().GetResult();Stderr=$stderr.GetAwaiter().GetResult()}
+  } finally {$process.Dispose()}
+}
+
+
 if (-not $ConfirmPartnerCenterIdentity) {
   throw 'Obtain the exact Product identity fields from the owner; no invented or test publisher.'
 }
@@ -156,8 +192,9 @@ if (-not $makeappx.StartsWith($kitsRoot+'\',[StringComparison]::OrdinalIgnoreCas
 # Only generate from the original transparent, high-resolution repository PNG.
 $logoSource=Join-Path $repoRoot 'dist\icon-512.png'
 $git=(Get-Command git.exe -ErrorAction Stop).Source
-$logoBlob=(& $git hash-object -- $logoSource | Select-Object -First 1).Trim()
-if ($LASTEXITCODE -ne 0 -or $logoBlob -cne '64424cec56194c66fb662960540ce6d344b8f0d7') {
+$gitResult=Invoke-ReviewedNative $git @('hash-object','--',$logoSource) 30000
+$logoBlob=$gitResult.Stdout.Trim()
+if ($gitResult.ExitCode -ne 0 -or $logoBlob -cne '64424cec56194c66fb662960540ce6d344b8f0d7') {
   throw 'Logo source does not match the approved original 512px cassette asset.'
 }
 
@@ -240,8 +277,10 @@ if ((Get-Content -LiteralPath $manifestPath -Raw) -match '__PARTNER_CENTER_|__VA
 # MakeAppx performs semantic validation by default. Never use /nv or sign here.
 $suffix=if($BuildReviewOnly){'-x64-UNSIGNED-REVIEW-DO-NOT-SUBMIT.msix'}else{'-x64-UNSIGNED-STAGING.msix'}
 $package=Join-Path $destination ('CassetteDrop-Store-'+$Version+$suffix)
-& $makeappx pack /d $stage /p $package
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $package)) { throw 'MakeAppx validation/packing failed.' }
+$packResult=Invoke-ReviewedNative $makeappx @('pack','/d',$stage,'/p',$package) 180000
+if($packResult.Stdout){Write-Host $packResult.Stdout}
+if($packResult.Stderr){Write-Host $packResult.Stderr}
+if ($packResult.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $package)) { throw ('MakeAppx validation/packing failed; native exit code '+$packResult.ExitCode) }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive=[IO.Compression.ZipFile]::OpenRead($package)
