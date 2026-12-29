@@ -55,3 +55,44 @@ jobs:
             ${{ runner.temp }}/cassettedrop-store-payload-review/payload/THIRD_PARTY_NOTICES.txt
           if-no-files-found: error
           retention-days: 3
+      - name: Validate unsigned Store MSIX using exact reserved identity (not for submission)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'native_flutter_windows'
+          $raw=Join-Path $env:RUNNER_TEMP 'cassettedrop-store-payload-review'
+          $evPath=Join-Path $raw 'StorePayloadReviewEvidence.json'
+          $e=Get-Content -LiteralPath $evPath -Raw | ConvertFrom-Json
+          if($e.sourceCommit -cne $env:GITHUB_SHA -or $e.publicLicensingCleared -ne $false -or $e.packagingAuthorized -ne $false){throw 'Raw review evidence does not match this exact disposable-runner source'}
+          if(!$e.vclibsFrameworkEvidence -or @($e.vclibsFrameworkEvidence.localRetailX64Packages).Count -ne 1){throw 'Exact installed Microsoft VCLibs Desktop retail SDK and unambiguous x64 framework package evidence required; no guessed framework dependency'}
+          $framework=$e.vclibsFrameworkEvidence
+          if($framework.localRetailX64Packages[0].sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'Missing observed x64 retail framework package digest'}
+          $kits=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
+          $makeAppx=Get-ChildItem -LiteralPath $kits -Directory | Where-Object {$_.Name -match '^10\.[0-9]+\.[0-9]+\.[0-9]+$'} | Sort-Object {[version]$_.Name} -Descending | ForEach-Object {Join-Path $_.FullName 'x64\makeappx.exe'} | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+          if(!$makeAppx){throw 'Installed official Windows x64 MakeAppx SDK executable unavailable'}
+          $staged=Join-Path $env:RUNNER_TEMP 'cassettedrop-store-msix-review'
+          & "$root\future-store-msix\build-store-msix.ps1" -BuildReviewOnly -ConfirmPartnerCenterIdentity -IdentityName 'CassetteDrop.CassetteDrop' -Publisher 'CN=50B660FD-CD38-4A18-91DC-F0EA26B2EF80' -PublisherDisplayName 'CassetteDrop' -DisplayName 'CassetteDrop' -Version $e.packageVersion -MaxVersionTested $e.observedRunnerOsVersion -ExpectedSourceCommit $env:GITHUB_SHA -VerifiedPayloadDirectory (Join-Path $raw 'payload') -StoreBuildEvidence $evPath -MakeAppxPath $makeAppx -OutputDirectory $staged
+          $packages=@(Get-ChildItem -LiteralPath $staged -File -Filter '*-UNSIGNED-REVIEW-DO-NOT-SUBMIT.msix')
+          if($packages.Count -ne 1){throw 'Expected exactly one private unsigned review package'}
+          $pkg=$packages[0]
+          $manifestPath=Join-Path $staged 'payload-msix\AppxManifest.xml'
+          $reportDir=Join-Path $env:RUNNER_TEMP 'cassettedrop-store-msix-evidence-only'
+          New-Item -ItemType Directory -Path $reportDir | Out-Null
+          Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $reportDir 'AppxManifest.review.xml')
+          [xml]$manifest=Get-Content -LiteralPath $manifestPath -Raw
+          $ns=[Xml.XmlNamespaceManager]::new($manifest.NameTable)
+          $ns.AddNamespace('f','http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+          $identity=$manifest.SelectSingleNode('/f:Package/f:Identity',$ns)
+          if($identity.GetAttribute('Name') -cne 'CassetteDrop.CassetteDrop' -or $identity.GetAttribute('Publisher') -cne 'CN=50B660FD-CD38-4A18-91DC-F0EA26B2EF80' -or $identity.GetAttribute('Version') -cne $e.packageVersion){throw 'Packaged identity mismatch'}
+          $report=@{schema=1;sourceCommit=$env:GITHUB_SHA;rawEvidenceSha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $evPath).Hash.ToLowerInvariant();identityName=$identity.GetAttribute('Name');publisher=$identity.GetAttribute('Publisher');publisherDisplayName='CassetteDrop';packageFamilyNameExpected='CassetteDrop.CassetteDrop_6qtm5f3w5jga2';storeId='9NWHJDJW8G1W';packageVersion=$identity.GetAttribute('Version');architecture='x64';observedRunnerOsVersion=$e.observedRunnerOsVersion;vclibsFrameworkEvidence=$framework;makeAppxSdkVersion=(Get-Item -LiteralPath $makeAppx).VersionInfo.FileVersion;makeAppxSha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $makeAppx).Hash.ToLowerInvariant();manifestSha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $manifestPath).Hash.ToLowerInvariant();unsignedPackageName=$pkg.Name;unsignedPackageBytes=$pkg.Length;unsignedPackageSha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $pkg.FullName).Hash.ToLowerInvariant();makeAppxValidationPassed=$true;packageSigned=$false;packageInstalled=$false;storeVariantRuntimePassed=$false;publicLicensingCleared=$false;packagingAuthorized=$false;submissionAuthorized=$false}
+          $report|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $reportDir 'StoreMakeAppxReviewEvidence.json') -Encoding utf8
+          Write-Host 'MakeAppx semantic package validation passed. Unsigned review package remains disposable; no signing, install, upload or submission.'
+      - name: Upload manifest and MakeAppx review evidence only (never unsigned package)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: CassetteDrop-Store-MakeAppx-EVIDENCE-ONLY
+          path: |
+            ${{ runner.temp }}/cassettedrop-store-msix-evidence-only/StoreMakeAppxReviewEvidence.json
+            ${{ runner.temp }}/cassettedrop-store-msix-evidence-only/AppxManifest.review.xml
+          if-no-files-found: error
+          retention-days: 3
