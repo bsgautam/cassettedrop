@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://cassettedrop.vercel.app/sitemap.xml
